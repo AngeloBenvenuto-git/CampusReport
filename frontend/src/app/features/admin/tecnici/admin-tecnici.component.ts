@@ -1,7 +1,7 @@
 import { CommonModule } from '@angular/common';
 import { HttpErrorResponse } from '@angular/common/http';
 import { Component, OnInit } from '@angular/core';
-import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
+import { FormBuilder, FormsModule, ReactiveFormsModule, Validators } from '@angular/forms';
 import { AdminService } from '../../../core/services/admin.service';
 import { TicketService } from '../../../core/services/ticket.service';
 import { TecnicoAdminResponse } from '../../../shared/models/admin.models';
@@ -12,7 +12,7 @@ import { caricoColore, SPECIALIZZAZIONE_BADGE_CLASS } from '../../../shared/util
 @Component({
   selector: 'app-admin-tecnici',
   standalone: true,
-  imports: [CommonModule, ReactiveFormsModule],
+  imports: [CommonModule, FormsModule, ReactiveFormsModule],
   templateUrl: './admin-tecnici.component.html',
 })
 export class AdminTecniciComponent implements OnInit {
@@ -28,6 +28,51 @@ export class AdminTecniciComponent implements OnInit {
   tecnici: TecnicoAdminResponse[] = [];
   zone: ZonaResponse[] = [];
   loadingStato: Record<string, boolean> = {};
+
+  // ─── Filtri (lato frontend) ─────────────────────────────────────────────
+
+  filtroSpecializzazione = '';
+  filtroZona = '';
+  filtroStato = '';
+  ricerca = '';
+
+  /**
+   * Lista dei tecnici filtrata: specializzazione (contenuta), zona (per nome), stato attivo/disattivato
+   * e ricerca case-insensitive su nome, cognome ed email. I filtri si combinano in AND.
+   */
+  get tecniciFiltrati(): TecnicoAdminResponse[] {
+    const testo = this.ricerca.trim().toLowerCase();
+    return this.tecnici.filter((t) => {
+      if (this.filtroSpecializzazione && !t.specializzazioni.includes(this.filtroSpecializzazione as Categoria)) {
+        return false;
+      }
+      if (this.filtroZona && t.zona !== this.filtroZona) return false;
+      if (this.filtroStato === 'ATTIVI' && !t.attivo) return false;
+      if (this.filtroStato === 'DISATTIVATI' && t.attivo) return false;
+      if (testo) {
+        const campi = `${t.nome} ${t.cognome} ${t.email}`.toLowerCase();
+        if (!campi.includes(testo)) return false;
+      }
+      return true;
+    });
+  }
+
+  /**
+   * Indica se almeno un filtro è attivo.
+   */
+  get filtriAttivi(): boolean {
+    return !!(this.filtroSpecializzazione || this.filtroZona || this.filtroStato || this.ricerca.trim());
+  }
+
+  /**
+   * Riporta tutti i filtri ai valori iniziali.
+   */
+  resetFiltri(): void {
+    this.filtroSpecializzazione = '';
+    this.filtroZona = '';
+    this.filtroStato = '';
+    this.ricerca = '';
+  }
 
   // ─── Modal nuovo tecnico ────────────────────────────────────────────────
 

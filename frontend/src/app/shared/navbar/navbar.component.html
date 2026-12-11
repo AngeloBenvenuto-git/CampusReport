@@ -88,7 +88,10 @@
       <div class="border-b border-gray-100 px-4 py-2 text-sm text-gray-500">
         {{ utente?.nome }} {{ utente?.cognome }}
       </div>
-      <a routerLink="/tickets" (click)="chiudiMenu()" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-50">
+      <a *ngIf="isAdmin" routerLink="/admin" (click)="chiudiMenu()" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-50">
+        Pannello amministratore
+      </a>
+      <a *ngIf="!isAdmin" routerLink="/tickets" (click)="chiudiMenu()" class="block px-4 py-2 text-sm text-gray-700 hover:bg-gray-50">
         Il mio profilo
       </a>
       <button
