@@ -8,6 +8,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 public interface TicketRepository extends JpaRepository<Ticket, UUID>, JpaSpecificationExecutor<Ticket> {
@@ -35,4 +36,9 @@ public interface TicketRepository extends JpaRepository<Ticket, UUID>, JpaSpecif
     long countByUrgenza(Integer urgenza);
 
     long countByStatoAndTecnico(Stato stato, User tecnico);
+
+    /**
+     * Usata dal DataSeeder per ritrovare i ticket di esempio già presenti.
+     */
+    Optional<Ticket> findFirstByTitolo(String titolo);
 }

@@ -1,6 +1,7 @@
 package it.unical.campusreport;
 
 import it.unical.campusreport.entity.CambioStato;
+import it.unical.campusreport.entity.Intervento;
 import it.unical.campusreport.entity.Tecnico;
 import it.unical.campusreport.entity.Ticket;
 import it.unical.campusreport.entity.User;
@@ -10,6 +11,7 @@ import it.unical.campusreport.entity.enums.Priorita;
 import it.unical.campusreport.entity.enums.Ruolo;
 import it.unical.campusreport.entity.enums.Stato;
 import it.unical.campusreport.repository.CambioStatoRepository;
+import it.unical.campusreport.repository.InterventoRepository;
 import it.unical.campusreport.repository.TecnicoRepository;
 import it.unical.campusreport.repository.TicketRepository;
 import it.unical.campusreport.repository.UserRepository;
@@ -22,9 +24,14 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 
+import java.time.DayOfWeek;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.temporal.TemporalAdjusters;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Popola il database con dati realistici per la demo. Gira solo con il profilo dev
@@ -43,6 +50,7 @@ public class DataSeeder implements CommandLineRunner {
     private final ZonaRepository zonaRepository;
     private final TicketRepository ticketRepository;
     private final CambioStatoRepository cambioStatoRepository;
+    private final InterventoRepository interventoRepository;
     private final PasswordEncoder passwordEncoder;
     private final JdbcTemplate jdbcTemplate;
 
@@ -52,6 +60,8 @@ public class DataSeeder implements CommandLineRunner {
             Map<String, Zona> zoneByNome = seedZone();
             Map<String, User> userByEmail = seedUtentiETecnici();
             seedTickets(zoneByNome, userByEmail);
+            seedTicketsCalendario(zoneByNome, userByEmail);
+            seedInterventi(userByEmail);
         } catch (Exception e) {
             log.error("DataSeeder: errore durante il popolamento del database", e);
         }
@@ -186,6 +196,7 @@ public class DataSeeder implements CommandLineRunner {
                 .specializzazioni(List.of(Categoria.ELETTRICO, Categoria.ATTREZZATURA))
                 .zona("Polo Ingegneria")
                 .caricoMassimo(10)
+                .maxOreSettimanali(40)
                 .build();
 
         Tecnico sara = Tecnico.builder()
@@ -197,6 +208,7 @@ public class DataSeeder implements CommandLineRunner {
                 .specializzazioni(List.of(Categoria.WIFI, Categoria.ALTRO))
                 .zona("Polo Scientifico Ovest")
                 .caricoMassimo(10)
+                .maxOreSettimanali(30)
                 .build();
 
         Tecnico giuseppe = Tecnico.builder()
@@ -208,6 +220,7 @@ public class DataSeeder implements CommandLineRunner {
                 .specializzazioni(List.of(Categoria.IDRAULICO, Categoria.ELETTRICO))
                 .zona("Polo Umanistico")
                 .caricoMassimo(10)
+                .maxOreSettimanali(20)
                 .build();
 
         Tecnico elena = Tecnico.builder()
@@ -219,6 +232,7 @@ public class DataSeeder implements CommandLineRunner {
                 .specializzazioni(List.of(Categoria.ATTREZZATURA, Categoria.WIFI, Categoria.ALTRO))
                 .zona("Biblioteca e Rettorato")
                 .caricoMassimo(10)
+                .maxOreSettimanali(25)
                 .build();
 
         tecnicoRepository.saveAll(List.of(luca, sara, giuseppe, elena));
@@ -282,7 +296,7 @@ public class DataSeeder implements CommandLineRunner {
         log.info("DataSeeder: 6 segnalazioni inserite");
     }
 
-    private void creaTicketCompletato(String titolo, String descrizione, Categoria categoria, Zona zona,
+    private Ticket creaTicketCompletato(String titolo, String descrizione, Categoria categoria, Zona zona,
                                          String cubo, String piano, User segnalante, User tecnico,
                                          Priorita priorita, int giorniFaCreazione, int giorniFaCompletamento) {
         LocalDateTime creazione = LocalDateTime.now().minusDays(giorniFaCreazione);
@@ -300,9 +314,10 @@ public class DataSeeder implements CommandLineRunner {
         salvaTransizione(ticket, Stato.APERTA, Stato.ASSEGNATA, null, creazione.plusHours(1));
         salvaTransizione(ticket, Stato.ASSEGNATA, Stato.IN_LAVORAZIONE, tecnico, creazione.plusHours(2));
         salvaTransizione(ticket, Stato.IN_LAVORAZIONE, Stato.COMPLETATA, tecnico, completamento);
+        return ticket;
     }
 
-    private void creaTicketInLavorazione(String titolo, String descrizione, Categoria categoria, Zona zona,
+    private Ticket creaTicketInLavorazione(String titolo, String descrizione, Categoria categoria, Zona zona,
                                             String cubo, String piano, User segnalante, User tecnico,
                                             Priorita priorita, int giorniFaCreazione) {
         LocalDateTime creazione = LocalDateTime.now().minusDays(giorniFaCreazione);
@@ -318,9 +333,10 @@ public class DataSeeder implements CommandLineRunner {
         salvaTransizione(ticket, null, Stato.APERTA, segnalante, creazione);
         salvaTransizione(ticket, Stato.APERTA, Stato.ASSEGNATA, null, creazione.plusHours(1));
         salvaTransizione(ticket, Stato.ASSEGNATA, Stato.IN_LAVORAZIONE, tecnico, creazione.plusHours(4));
+        return ticket;
     }
 
-    private void creaTicketAssegnata(String titolo, String descrizione, Categoria categoria, Zona zona,
+    private Ticket creaTicketAssegnata(String titolo, String descrizione, Categoria categoria, Zona zona,
                                         String cubo, String piano, User segnalante, User tecnico,
                                         Priorita priorita, int giorniFaCreazione) {
         LocalDateTime creazione = LocalDateTime.now().minusDays(giorniFaCreazione);
@@ -335,9 +351,10 @@ public class DataSeeder implements CommandLineRunner {
 
         salvaTransizione(ticket, null, Stato.APERTA, segnalante, creazione);
         salvaTransizione(ticket, Stato.APERTA, Stato.ASSEGNATA, null, creazione.plusHours(1));
+        return ticket;
     }
 
-    private void creaTicketInAttesa(String titolo, String descrizione, Categoria categoria, Zona zona,
+    private Ticket creaTicketInAttesa(String titolo, String descrizione, Categoria categoria, Zona zona,
                                        String cubo, String piano, User segnalante,
                                        Priorita priorita, int giorniFaCreazione) {
         LocalDateTime creazione = LocalDateTime.now().minusDays(giorniFaCreazione);
@@ -352,6 +369,199 @@ public class DataSeeder implements CommandLineRunner {
 
         salvaTransizione(ticket, null, Stato.APERTA, segnalante, creazione);
         salvaTransizione(ticket, Stato.APERTA, Stato.IN_ATTESA, null, creazione.plusHours(1));
+        return ticket;
+    }
+
+    // ─── Calendario interventi ──────────────────────────────────────────────────
+
+    // Titoli dei ticket aggiuntivi per il calendario (usati anche per ritrovarli)
+    private static final String T_LAMPADA = "Lampada di emergenza guasta";
+    private static final String T_ACCESS_POINT = "Access point che si disconnette";
+    private static final String T_BANCO = "Banco da laboratorio danneggiato";
+    private static final String T_ROUTER = "Router dell'aula studio lento";
+    private static final String T_SCARICO = "Scarico del lavandino otturato";
+    private static final String T_QUADRO = "Quadro elettrico che scatta";
+    private static final String T_RUBINETTO = "Rubinetto che perde in laboratorio";
+    private static final String T_INTERRUTTORE = "Interruttore luci rotto";
+    private static final String T_STAMPANTE = "Stampante di dipartimento inceppata";
+    private static final String T_VENTILATORE = "Ventilatore dell'aula rumoroso";
+    private static final String T_INFILTRAZIONE = "Infiltrazione d'acqua dal soffitto";
+
+    /**
+     * Aggiunge i ticket di esempio necessari al calendario. Idempotente per titolo:
+     * crea solo quelli che non esistono, così funziona anche su un database dev
+     * già popolato dai ticket originali.
+     */
+    private void seedTicketsCalendario(Map<String, Zona> zone, Map<String, User> utenti) {
+        User marco = utenti.get("marco@studenti.unical.it");
+        User giulia = utenti.get("giulia@studenti.unical.it");
+        User antonio = utenti.get("antonio.esposito@unical.it");
+        User luca = utenti.get("luca.bianchi@unical.it");
+        User sara = utenti.get("sara.romano@unical.it");
+        User giuseppe = utenti.get("giuseppe.conti@unical.it");
+        User elena = utenti.get("elena.ricci@unical.it");
+        if (marco == null || giulia == null || antonio == null
+                || luca == null || sara == null || giuseppe == null || elena == null) {
+            log.warn("DataSeeder: utenti demo mancanti, skip ticket del calendario");
+            return;
+        }
+
+        int creati = 0;
+        if (nuovo(T_LAMPADA)) {
+            creaTicketInLavorazione(T_LAMPADA, "La lampada di emergenza sopra l'uscita lampeggia e non resta accesa",
+                    Categoria.ELETTRICO, zone.get("Polo Ingegneria"), "41C", "Piano Terra",
+                    marco, luca, Priorita.ALTA, 2);
+            creati++;
+        }
+        if (nuovo(T_ACCESS_POINT)) {
+            creaTicketInLavorazione(T_ACCESS_POINT, "L'access point della sala lettura perde la connessione ogni pochi minuti",
+                    Categoria.WIFI, zone.get("Biblioteca e Rettorato"), "25B", "1° Piano",
+                    giulia, elena, Priorita.NORMALE, 3);
+            creati++;
+        }
+        if (nuovo(T_BANCO)) {
+            creaTicketInLavorazione(T_BANCO, "Il banco del laboratorio di meccanica ha una gamba rotta e oscilla",
+                    Categoria.ATTREZZATURA, zone.get("Polo Ingegneria"), "45C", "Piano Terra",
+                    antonio, luca, Priorita.NORMALE, 4);
+            creati++;
+        }
+        if (nuovo(T_ROUTER)) {
+            creaTicketInLavorazione(T_ROUTER, "Nell'aula studio la connessione è lentissima da giorni",
+                    Categoria.WIFI, zone.get("Polo Scientifico Ovest"), "12B", "Piano Terra",
+                    marco, sara, Priorita.NORMALE, 5);
+            creati++;
+        }
+        if (nuovo(T_SCARICO)) {
+            creaTicketInLavorazione(T_SCARICO, "Il lavandino del bagno del primo piano non scarica",
+                    Categoria.IDRAULICO, zone.get("Polo Umanistico"), "1C", "1° Piano",
+                    giulia, giuseppe, Priorita.NORMALE, 3);
+            creati++;
+        }
+        if (nuovo(T_QUADRO)) {
+            creaTicketInLavorazione(T_QUADRO, "Il differenziale del quadro del corridoio scatta più volte al giorno",
+                    Categoria.ELETTRICO, zone.get("Polo Umanistico"), "4B", "2° Piano",
+                    antonio, giuseppe, Priorita.ALTA, 2);
+            creati++;
+        }
+        if (nuovo(T_RUBINETTO)) {
+            creaTicketInLavorazione(T_RUBINETTO, "Il rubinetto del laboratorio di biologia gocciola continuamente",
+                    Categoria.IDRAULICO, zone.get("Polo Umanistico"), "6C", "Piano Terra",
+                    marco, giuseppe, Priorita.NORMALE, 4);
+            creati++;
+        }
+        if (nuovo(T_INTERRUTTORE)) {
+            creaTicketInLavorazione(T_INTERRUTTORE, "L'interruttore delle luci dell'aula è rotto, le luci restano spente",
+                    Categoria.ELETTRICO, zone.get("Polo Umanistico"), "0B", "1° Piano",
+                    giulia, giuseppe, Priorita.NORMALE, 1);
+            creati++;
+        }
+        if (nuovo(T_STAMPANTE)) {
+            creaTicketInLavorazione(T_STAMPANTE, "La stampante di dipartimento si inceppa a ogni stampa",
+                    Categoria.ATTREZZATURA, zone.get("Biblioteca e Rettorato"), "22", "Piano Terra",
+                    antonio, elena, Priorita.NORMALE, 2);
+            creati++;
+        }
+        if (nuovo(T_VENTILATORE)) {
+            creaTicketAssegnata(T_VENTILATORE, "Il ventilatore a soffitto dell'aula fa molto rumore durante le lezioni",
+                    Categoria.ATTREZZATURA, zone.get("Polo Ingegneria"), "39B", "2° Piano",
+                    marco, luca, Priorita.NORMALE, 1);
+            creati++;
+        }
+        if (nuovo(T_INFILTRAZIONE)) {
+            creaTicketInAttesa(T_INFILTRAZIONE, "Quando piove entra acqua dal soffitto del corridoio",
+                    Categoria.IDRAULICO, zone.get("Polo Scientifico Est"), "30B", "3° Piano",
+                    giulia, Priorita.NORMALE, 1);
+            creati++;
+        }
+        if (creati > 0) {
+            log.info("DataSeeder: {} segnalazioni di esempio per il calendario inserite", creati);
+        }
+    }
+
+    /**
+     * Popola il calendario con interventi di esempio, tutti con date relative a oggi.
+     * Scrive direttamente nel repository senza le validazioni del servizio. Gira solo
+     * se non esistono interventi; in quel caso porta anche il massimo di ore settimanali
+     * dei tecnici demo ai valori di esempio (utile su un database dev creato prima del calendario).
+     */
+    private void seedInterventi(Map<String, User> utenti) {
+        if (interventoRepository.count() > 0) {
+            log.info("DataSeeder: interventi già presenti, skip inserimento");
+            return;
+        }
+
+        impostaMaxOre("luca.bianchi@unical.it", 40);
+        impostaMaxOre("sara.romano@unical.it", 30);
+        impostaMaxOre("giuseppe.conti@unical.it", 20);
+        impostaMaxOre("elena.ricci@unical.it", 25);
+
+        LocalDate oggi = LocalDate.now();
+        LocalDate prossimoLunedi = oggi.with(TemporalAdjusters.next(DayOfWeek.MONDAY));
+
+        int creati = 0;
+        // Passato: i due ticket COMPLETATA (date coerenti con il completamento del seed)
+        creati += intervento("Proiettore non funzionante", Stato.COMPLETATA, oggi.minusDays(8), "09:00", "11:00");
+        creati += intervento("Aria condizionata bloccata al massimo", Stato.COMPLETATA, oggi.minusDays(13), "10:00", "12:00");
+        // In ritardo: IN_LAVORAZIONE con intervento ieri
+        creati += intervento(T_ROUTER, Stato.IN_LAVORAZIONE, oggi.minusDays(1), "10:00", "11:30");
+        // Oggi, domani, dopodomani (tecnici diversi)
+        creati += intervento("WiFi assente in tutto il piano", Stato.IN_LAVORAZIONE, oggi, "16:00", "18:00");
+        creati += intervento(T_LAMPADA, Stato.IN_LAVORAZIONE, oggi.plusDays(1), "09:00", "11:00");
+        creati += intervento(T_ACCESS_POINT, Stato.IN_LAVORAZIONE, oggi.plusDays(2), "14:00", "16:00");
+        // Settimana successiva
+        creati += intervento(T_BANCO, Stato.IN_LAVORAZIONE, prossimoLunedi.plusDays(1), "10:00", "12:00");
+        // Giuseppe vicino al limite: 4 × 4h30 = 18h su 20h, lunedì-giovedì della settimana successiva
+        creati += intervento(T_SCARICO, Stato.IN_LAVORAZIONE, prossimoLunedi, "08:00", "12:30");
+        creati += intervento(T_QUADRO, Stato.IN_LAVORAZIONE, prossimoLunedi.plusDays(1), "08:00", "12:30");
+        creati += intervento(T_RUBINETTO, Stato.IN_LAVORAZIONE, prossimoLunedi.plusDays(2), "08:00", "12:30");
+        creati += intervento(T_INTERRUTTORE, Stato.IN_LAVORAZIONE, prossimoLunedi.plusDays(3), "08:00", "12:30");
+        // T_STAMPANTE resta volutamente senza intervento ("da pianificare")
+
+        log.info("DataSeeder: {} interventi inseriti", creati);
+    }
+
+    private boolean nuovo(String titolo) {
+        return ticketRepository.findFirstByTitolo(titolo).isEmpty();
+    }
+
+    private void impostaMaxOre(String email, int ore) {
+        userRepository.findByEmail(email)
+                .flatMap(u -> tecnicoRepository.findById(u.getId()))
+                .ifPresent(t -> {
+                    t.setMaxOreSettimanali(ore);
+                    tecnicoRepository.save(t);
+                });
+    }
+
+    /**
+     * Crea l'intervento del ticket indicato se esiste, è nello stato atteso e ha un tecnico.
+     *
+     * @return 1 se creato, 0 se saltato
+     */
+    private int intervento(String titolo, Stato statoAtteso, LocalDate data, String inizio, String fine) {
+        Optional<Ticket> trovato = ticketRepository.findFirstByTitolo(titolo);
+        if (trovato.isEmpty()) {
+            log.warn("DataSeeder: ticket '{}' non trovato, intervento saltato", titolo);
+            return 0;
+        }
+        Ticket ticket = trovato.get();
+        if (ticket.getStato() != statoAtteso || ticket.getTecnico() == null) {
+            log.warn("DataSeeder: ticket '{}' in stato {} (atteso {}) o senza tecnico, intervento saltato",
+                    titolo, ticket.getStato(), statoAtteso);
+            return 0;
+        }
+        Optional<Tecnico> tecnico = tecnicoRepository.findById(ticket.getTecnico().getId());
+        if (tecnico.isEmpty()) {
+            return 0;
+        }
+        interventoRepository.save(Intervento.builder()
+                .ticket(ticket)
+                .tecnico(tecnico.get())
+                .data(data)
+                .oraInizio(LocalTime.parse(inizio))
+                .oraFine(LocalTime.parse(fine))
+                .build());
+        return 1;
     }
 
     /**

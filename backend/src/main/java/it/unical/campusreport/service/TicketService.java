@@ -2,6 +2,7 @@ package it.unical.campusreport.service;
 
 import it.unical.campusreport.dto.AggiornamentoStatoRequest;
 import it.unical.campusreport.dto.ModificaTicketRequest;
+import it.unical.campusreport.dto.PianificaInterventoRequest;
 import it.unical.campusreport.dto.RifiutoRequest;
 import it.unical.campusreport.dto.TicketRequest;
 import it.unical.campusreport.dto.TicketResponse;
@@ -53,8 +54,9 @@ public interface TicketService {
     List<TicketResponse> getTicketsAssegnati(User tecnico);
 
     /**
-     * Aggiorna lo stato di un ticket. Transizioni valide:
-     * ASSEGNATA → IN_LAVORAZIONE, IN_LAVORAZIONE → COMPLETATA.
+     * Aggiorna lo stato di un ticket. L'unica transizione consentita è
+     * IN_LAVORAZIONE → COMPLETATA: ASSEGNATA → IN_LAVORAZIONE passa da
+     * {@link #prendiInCarico}, che richiede data e orario dell'intervento.
      *
      * @param id      identificativo del ticket
      * @param request nuovo stato e nota opzionale
@@ -66,7 +68,8 @@ public interface TicketService {
     TicketResponse aggiornaStato(UUID id, AggiornamentoStatoRequest request, User tecnico);
 
     /**
-     * Rifiuta un ticket con motivazione obbligatoria.
+     * Rifiuta un ticket con motivazione obbligatoria. Consentito solo per ticket
+     * ASSEGNATA o IN_LAVORAZIONE; l'eventuale intervento pianificato viene eliminato.
      *
      * <p>Con {@link it.unical.campusreport.entity.enums.TipoRifiuto#RIASSEGNA} il ticket
      * viene riassegnato automaticamente a un altro tecnico disponibile e viene restituito
@@ -99,4 +102,30 @@ public interface TicketService {
      * @throws it.unical.campusreport.exception.TicketNonModificabileException     se lo stato non consente la modifica
      */
     TicketResponse modificaTicket(UUID id, ModificaTicketRequest request, User utente);
+
+    /**
+     * Presa in carico di un ticket ASSEGNATA: pianifica l'intervento nel calendario
+     * del tecnico e porta il ticket a IN_LAVORAZIONE, in un'unica transazione.
+     *
+     * @param id      identificativo del ticket
+     * @param request data e fascia oraria dell'intervento
+     * @param tecnico tecnico assegnato al ticket
+     * @return ticket aggiornato con l'intervento
+     * @throws it.unical.campusreport.exception.TicketNotFoundException           se il ticket non esiste
+     * @throws it.unical.campusreport.exception.UnauthorizedTicketAccessException se il ticket non è del tecnico
+     * @throws it.unical.campusreport.exception.InvalidStatoTransitionException   se il ticket non è ASSEGNATA
+     */
+    TicketResponse prendiInCarico(UUID id, PianificaInterventoRequest request, User tecnico);
+
+    /**
+     * Pianifica l'intervento di un ticket già IN_LAVORAZIONE che non ne ha ancora uno
+     * (es. ticket presi in carico prima dell'introduzione del calendario). Lo stato non cambia.
+     *
+     * @param id      identificativo del ticket
+     * @param request data e fascia oraria dell'intervento
+     * @param tecnico tecnico assegnato al ticket
+     * @return ticket con l'intervento
+     * @throws it.unical.campusreport.exception.InvalidStatoTransitionException se il ticket non è IN_LAVORAZIONE
+     */
+    TicketResponse pianificaIntervento(UUID id, PianificaInterventoRequest request, User tecnico);
 }

@@ -1,10 +1,14 @@
 package it.unical.campusreport.service;
 
+import it.unical.campusreport.entity.Intervento;
 import it.unical.campusreport.entity.Messaggio;
 import it.unical.campusreport.entity.Ticket;
 import it.unical.campusreport.entity.User;
 import it.unical.campusreport.entity.enums.Categoria;
 import it.unical.campusreport.entity.enums.Stato;
+
+import java.time.LocalDate;
+import java.time.LocalTime;
 
 /**
  * Servizio per l'invio delle notifiche email agli attori del sistema
@@ -97,4 +101,38 @@ public interface EmailService {
      * @param titolo       il titolo della segnalazione eliminata
      */
     void notificaTicketEliminatoDaAdmin(User destinatario, String titolo);
+
+    /**
+     * Notifica il segnalante che il tecnico ha programmato l'intervento,
+     * indicando data e fascia oraria.
+     *
+     * @param ticket     il ticket preso in carico
+     * @param intervento l'intervento pianificato
+     */
+    void notificaInterventoProgrammato(Ticket ticket, Intervento intervento);
+
+    /**
+     * Notifica il segnalante che l'intervento è stato spostato, con vecchia e nuova fascia oraria.
+     *
+     * @param ticket           il ticket dell'intervento
+     * @param intervento       l'intervento già aggiornato con la nuova data e orario
+     * @param vecchiaData      data precedente
+     * @param vecchiaOraInizio ora di inizio precedente
+     * @param vecchiaOraFine   ora di fine precedente
+     */
+    void notificaInterventoSpostato(Ticket ticket, Intervento intervento,
+                                    LocalDate vecchiaData, LocalTime vecchiaOraInizio, LocalTime vecchiaOraFine);
+
+    /**
+     * Notifica il tecnico titolare che l'amministratore ha spostato un suo intervento.
+     *
+     * @param ticket           il ticket dell'intervento
+     * @param intervento       l'intervento già aggiornato con la nuova data e orario
+     * @param vecchiaData      data precedente
+     * @param vecchiaOraInizio ora di inizio precedente
+     * @param vecchiaOraFine   ora di fine precedente
+     */
+    void notificaTecnicoInterventoSpostatoDaAdmin(Ticket ticket, Intervento intervento,
+                                                  LocalDate vecchiaData, LocalTime vecchiaOraInizio,
+                                                  LocalTime vecchiaOraFine);
 }

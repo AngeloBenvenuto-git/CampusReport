@@ -2,6 +2,7 @@ package it.unical.campusreport.controller;
 
 import it.unical.campusreport.dto.AggiornamentoStatoRequest;
 import it.unical.campusreport.dto.ModificaTicketRequest;
+import it.unical.campusreport.dto.PianificaInterventoRequest;
 import it.unical.campusreport.dto.RifiutoRequest;
 import it.unical.campusreport.dto.TicketRequest;
 import it.unical.campusreport.dto.TicketResponse;
@@ -94,7 +95,7 @@ public class TicketController {
     }
 
     /**
-     * Aggiorna lo stato di un ticket. Accessibile a TECNICO.
+     * Aggiorna lo stato di un ticket (solo IN_LAVORAZIONE → COMPLETATA). Accessibile a TECNICO.
      *
      * @param id      identificativo del ticket
      * @param request nuovo stato e nota opzionale
@@ -107,6 +108,40 @@ public class TicketController {
         User tecnico = getCurrentUser();
         log.info("Tecnico {} aggiorna stato ticket {}", tecnico.getEmail(), id);
         return ResponseEntity.ok(ticketService.aggiornaStato(id, request, tecnico));
+    }
+
+    /**
+     * Presa in carico di un ticket ASSEGNATA: pianifica l'intervento e porta il ticket
+     * a IN_LAVORAZIONE. Accessibile a TECNICO.
+     *
+     * @param id      identificativo del ticket
+     * @param request data (yyyy-MM-dd) e fascia oraria (HH:mm) dell'intervento
+     * @return ticket aggiornato con l'intervento
+     */
+    @PostMapping("/{id}/prendi-in-carico")
+    @PreAuthorize("hasRole('TECNICO')")
+    public ResponseEntity<TicketResponse> prendiInCarico(@PathVariable UUID id,
+                                                         @Valid @RequestBody PianificaInterventoRequest request) {
+        User tecnico = getCurrentUser();
+        log.info("Tecnico {} prende in carico il ticket {}", tecnico.getEmail(), id);
+        return ResponseEntity.ok(ticketService.prendiInCarico(id, request, tecnico));
+    }
+
+    /**
+     * Pianifica l'intervento di un ticket IN_LAVORAZIONE che non ne ha ancora uno.
+     * Accessibile a TECNICO.
+     *
+     * @param id      identificativo del ticket
+     * @param request data (yyyy-MM-dd) e fascia oraria (HH:mm) dell'intervento
+     * @return ticket con l'intervento
+     */
+    @PostMapping("/{id}/intervento")
+    @PreAuthorize("hasRole('TECNICO')")
+    public ResponseEntity<TicketResponse> pianificaIntervento(@PathVariable UUID id,
+                                                              @Valid @RequestBody PianificaInterventoRequest request) {
+        User tecnico = getCurrentUser();
+        log.info("Tecnico {} pianifica l'intervento del ticket {}", tecnico.getEmail(), id);
+        return ResponseEntity.ok(ticketService.pianificaIntervento(id, request, tecnico));
     }
 
     /**

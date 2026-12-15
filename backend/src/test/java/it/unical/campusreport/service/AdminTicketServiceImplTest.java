@@ -1,8 +1,10 @@
 package it.unical.campusreport.service;
 
 import it.unical.campusreport.dto.AdminModificaTicketRequest;
+import it.unical.campusreport.dto.AssegnazioneManualRequest;
 import it.unical.campusreport.dto.TicketResponse;
 import it.unical.campusreport.entity.CambioStato;
+import it.unical.campusreport.entity.Tecnico;
 import it.unical.campusreport.entity.Ticket;
 import it.unical.campusreport.entity.User;
 import it.unical.campusreport.entity.Zona;
@@ -10,10 +12,12 @@ import it.unical.campusreport.entity.enums.Categoria;
 import it.unical.campusreport.entity.enums.Priorita;
 import it.unical.campusreport.entity.enums.Ruolo;
 import it.unical.campusreport.entity.enums.Stato;
+import it.unical.campusreport.exception.InvalidStatoTransitionException;
 import it.unical.campusreport.exception.TicketNotFoundException;
 import it.unical.campusreport.exception.ZonaNotFoundException;
 import it.unical.campusreport.repository.AllegatoRepository;
 import it.unical.campusreport.repository.CambioStatoRepository;
+import it.unical.campusreport.repository.InterventoRepository;
 import it.unical.campusreport.repository.MessaggioRepository;
 import it.unical.campusreport.repository.TecnicoRepository;
 import it.unical.campusreport.repository.TicketRepository;
@@ -26,6 +30,7 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.time.Clock;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -50,6 +55,7 @@ class AdminTicketServiceImplTest {
     @Mock private MessaggioRepository messaggioRepository;
     @Mock private AllegatoRepository allegatoRepository;
     @Mock private EmailService emailService;
+    @Mock private InterventoRepository interventoRepository;
 
     private AdminTicketServiceImpl service;
 
@@ -61,7 +67,8 @@ class AdminTicketServiceImplTest {
     @BeforeEach
     void setUp() {
         service = new AdminTicketServiceImpl(ticketRepository, tecnicoRepository, cambioStatoRepository,
-                zonaRepository, messaggioRepository, allegatoRepository, emailService);
+                zonaRepository, messaggioRepository, allegatoRepository, emailService,
+                interventoRepository, new InterventoMapper(Clock.systemDefaultZone()));
         admin = buildUser("Admin", Ruolo.ADMIN);
         studente = buildUser("Mario", Ruolo.STUDENTE);
         tecnico = buildUser("Luigi", Ruolo.TECNICO);
@@ -197,5 +204,65 @@ class AdminTicketServiceImplTest {
 
         verify(ticketRepository, never()).delete(any(Ticket.class));
         verifyNoInteractions(emailService);
+    }
+
+    // ─── assegnaManualmente e interventi ────────────────────────────────────────
+
+    private Tecnico buildTecnicoAttivo() {
+        return Tecnico.builder()
+                .id(UUID.randomUUID()).nome("Sara").cognome("Romano").email("sara@test.it")
+                .passwordHash("hash").ruolo(Ruolo.TECNICO).attivo(true)
+                .specializzazioni(List.of(Categoria.WIFI)).zona("Polo Ingegneria").caricoMassimo(10)
+                .build();
+    }
+
+    private AssegnazioneManualRequest assegnaA(Tecnico nuovo) {
+        AssegnazioneManualRequest request = new AssegnazioneManualRequest();
+        request.setTecnicoId(nuovo.getId());
+        return request;
+    }
+
+    @Test
+    void assegnaManualmente_inLavorazione_eliminaInterventoETornaAssegnata() {
+        Ticket ticket = buildTicket(Stato.IN_LAVORAZIONE, tecnico);
+        Tecnico nuovo = buildTecnicoAttivo();
+        when(ticketRepository.findById(ticket.getId())).thenReturn(Optional.of(ticket));
+        when(tecnicoRepository.findById(nuovo.getId())).thenReturn(Optional.of(nuovo));
+        when(ticketRepository.save(any(Ticket.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(cambioStatoRepository.findByTicketOrderByTimestampAsc(ticket)).thenReturn(List.of());
+
+        TicketResponse response = service.assegnaManualmente(ticket.getId(), assegnaA(nuovo), admin);
+
+        verify(interventoRepository).deleteByTicketId(ticket.getId());
+        assertThat(response.getStato()).isEqualTo(Stato.ASSEGNATA);
+        assertThat(ticket.getTecnico()).isSameAs(nuovo);
+    }
+
+    @Test
+    void assegnaManualmente_ticketCompletata_rifiutata() {
+        Ticket ticket = buildTicket(Stato.COMPLETATA, tecnico);
+        Tecnico nuovo = buildTecnicoAttivo();
+        when(ticketRepository.findById(ticket.getId())).thenReturn(Optional.of(ticket));
+        when(tecnicoRepository.findById(nuovo.getId())).thenReturn(Optional.of(nuovo));
+
+        assertThatThrownBy(() -> service.assegnaManualmente(ticket.getId(), assegnaA(nuovo), admin))
+                .isInstanceOf(InvalidStatoTransitionException.class);
+
+        verify(ticketRepository, never()).save(any());
+        verify(interventoRepository, never()).deleteByTicketId(any());
+    }
+
+    @Test
+    void eliminaTicket_eliminaAncheIntervento() {
+        Ticket ticket = buildTicket(Stato.IN_LAVORAZIONE, tecnico);
+        when(ticketRepository.findById(ticket.getId())).thenReturn(Optional.of(ticket));
+        when(cambioStatoRepository.findByTicketOrderByTimestampAsc(ticket)).thenReturn(List.of());
+        when(allegatoRepository.findByTicket(ticket)).thenReturn(List.of());
+
+        service.eliminaTicket(ticket.getId());
+
+        InOrder ordine = inOrder(interventoRepository, ticketRepository);
+        ordine.verify(interventoRepository).deleteByTicketId(ticket.getId());
+        ordine.verify(ticketRepository).delete(ticket);
     }
 }

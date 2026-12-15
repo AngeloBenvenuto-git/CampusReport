@@ -1,5 +1,6 @@
 package it.unical.campusreport.service;
 
+import it.unical.campusreport.entity.Intervento;
 import it.unical.campusreport.entity.Messaggio;
 import it.unical.campusreport.entity.Ticket;
 import it.unical.campusreport.entity.User;
@@ -10,6 +11,11 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.stereotype.Service;
+
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
+import java.util.Locale;
 
 /**
  * Implementazione di {@link EmailService} basata su {@link JavaMailSender}
@@ -22,6 +28,10 @@ import org.springframework.stereotype.Service;
 @Service
 @Slf4j
 public class EmailServiceImpl implements EmailService {
+
+    private static final DateTimeFormatter FORMATO_DATA =
+            DateTimeFormatter.ofPattern("EEEE d MMMM yyyy", Locale.ITALIAN);
+    private static final DateTimeFormatter FORMATO_ORA = DateTimeFormatter.ofPattern("HH:mm");
 
     private final JavaMailSender mailSender;
     private final String from;
@@ -344,6 +354,145 @@ public class EmailServiceImpl implements EmailService {
             log.error("Errore nell'invio dell'email di eliminazione segnalazione '{}' a {}",
                     titolo, destinatario.getEmail(), e);
         }
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    @Override
+    public void notificaInterventoProgrammato(Ticket ticket, Intervento intervento) {
+        try {
+            User segnalante = ticket.getSegnalante();
+            User tecnico = intervento.getTecnico();
+
+            String corpo = """
+                    Gentile %s,
+
+                    la sua segnalazione '%s' è stata presa in carico
+                    dal tecnico %s.
+
+                    Intervento programmato:
+                    - Data: %s
+                    - Orario: %s
+
+                    Riceverà una notifica in caso di spostamento e al
+                    completamento dell'intervento.
+
+                    CampusReport - Sistema segnalazioni Unical"""
+                    .formatted(
+                            segnalante.getNome(),
+                            ticket.getTitolo(),
+                            tecnico.getNome() + " " + tecnico.getCognome(),
+                            formattaData(intervento.getData()),
+                            formattaFascia(intervento.getOraInizio(), intervento.getOraFine()));
+
+            invia(segnalante.getEmail(),
+                    "[CampusReport] Intervento programmato - " + ticket.getTitolo(),
+                    corpo);
+
+            log.info("Email di intervento programmato inviata a {} per ticket {}",
+                    segnalante.getEmail(), ticket.getId());
+        } catch (Exception e) {
+            log.error("Errore nell'invio dell'email di intervento programmato per ticket {}", ticket.getId(), e);
+        }
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    @Override
+    public void notificaInterventoSpostato(Ticket ticket, Intervento intervento,
+                                           LocalDate vecchiaData, LocalTime vecchiaOraInizio,
+                                           LocalTime vecchiaOraFine) {
+        try {
+            User segnalante = ticket.getSegnalante();
+
+            String corpo = """
+                    Gentile %s,
+
+                    l'intervento per la sua segnalazione '%s'
+                    è stato spostato.
+
+                    Nuovo appuntamento:
+                    - Data: %s
+                    - Orario: %s
+
+                    Appuntamento precedente:
+                    - Data: %s
+                    - Orario: %s
+
+                    CampusReport - Sistema segnalazioni Unical"""
+                    .formatted(
+                            segnalante.getNome(),
+                            ticket.getTitolo(),
+                            formattaData(intervento.getData()),
+                            formattaFascia(intervento.getOraInizio(), intervento.getOraFine()),
+                            formattaData(vecchiaData),
+                            formattaFascia(vecchiaOraInizio, vecchiaOraFine));
+
+            invia(segnalante.getEmail(),
+                    "[CampusReport] Intervento spostato - " + ticket.getTitolo(),
+                    corpo);
+
+            log.info("Email di intervento spostato inviata a {} per ticket {}",
+                    segnalante.getEmail(), ticket.getId());
+        } catch (Exception e) {
+            log.error("Errore nell'invio dell'email di intervento spostato per ticket {}", ticket.getId(), e);
+        }
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    @Override
+    public void notificaTecnicoInterventoSpostatoDaAdmin(Ticket ticket, Intervento intervento,
+                                                         LocalDate vecchiaData, LocalTime vecchiaOraInizio,
+                                                         LocalTime vecchiaOraFine) {
+        try {
+            User tecnico = intervento.getTecnico();
+
+            String corpo = """
+                    Gentile %s,
+
+                    l'amministratore ha spostato un tuo intervento
+                    per la segnalazione '%s'.
+
+                    Nuovo appuntamento:
+                    - Data: %s
+                    - Orario: %s
+
+                    Appuntamento precedente:
+                    - Data: %s
+                    - Orario: %s
+
+                    Accedi al calendario per i dettagli.
+
+                    CampusReport - Sistema segnalazioni Unical"""
+                    .formatted(
+                            tecnico.getNome(),
+                            ticket.getTitolo(),
+                            formattaData(intervento.getData()),
+                            formattaFascia(intervento.getOraInizio(), intervento.getOraFine()),
+                            formattaData(vecchiaData),
+                            formattaFascia(vecchiaOraInizio, vecchiaOraFine));
+
+            invia(tecnico.getEmail(),
+                    "[CampusReport] Intervento spostato dall'amministratore - " + ticket.getTitolo(),
+                    corpo);
+
+            log.info("Email di spostamento da admin inviata al tecnico {} per ticket {}",
+                    tecnico.getEmail(), ticket.getId());
+        } catch (Exception e) {
+            log.error("Errore nell'invio dell'email di spostamento da admin per ticket {}", ticket.getId(), e);
+        }
+    }
+
+    private String formattaData(LocalDate data) {
+        return data.format(FORMATO_DATA);
+    }
+
+    private String formattaFascia(LocalTime inizio, LocalTime fine) {
+        return "dalle " + inizio.format(FORMATO_ORA) + " alle " + fine.format(FORMATO_ORA);
     }
 
     private String valoreOVuoto(String valore) {

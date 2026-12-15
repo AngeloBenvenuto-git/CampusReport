@@ -1,0 +1,2786 @@
+{
+  "info": {
+    "name": "CampusReport - Calendario interventi",
+    "description": "Test automatici del calendario interventi (presa in carico, validazioni, sovrapposizioni, limite ore settimanali, spostamento, visibilità). Eseguibile con Newman: vedi tests/postman/README.md.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Date e orari calcolati da \"adesso\" sul fuso Europe/Rome: nessuna data scritta a mano.",
+          "// Il sandbox di Newman non ha Intl: l'ora di Roma si calcola con le regole UE",
+          "// (CET = UTC+1; CEST = UTC+2 dall'ultima domenica di marzo all'ultima di ottobre, alle 01:00 UTC).",
+          "const ultimaDomenica = function (anno, mese) {",
+          "    const fine = new Date(Date.UTC(anno, mese + 1, 0, 1, 0, 0));",
+          "    return fine.getTime() - fine.getUTCDay() * 86400000;",
+          "};",
+          "const adessoUtc = Date.now();",
+          "const annoUtc = new Date(adessoUtc).getUTCFullYear();",
+          "const legale = adessoUtc >= ultimaDomenica(annoUtc, 2) && adessoUtc < ultimaDomenica(annoUtc, 9);",
+          "// Componenti UTC di \"roma\" = ora locale di Roma",
+          "const roma = new Date(adessoUtc + (legale ? 2 : 1) * 3600000);",
+          "const parti = { hour: roma.getUTCHours(), minute: roma.getUTCMinutes() };",
+          "// \"Oggi\" a Roma come data UTC a mezzanotte: l'aritmetica sui giorni non risente dell'ora legale",
+          "const oggi = new Date(Date.UTC(roma.getUTCFullYear(), roma.getUTCMonth(), roma.getUTCDate()));",
+          "const iso = function (d) { return d.toISOString().slice(0, 10); };",
+          "const piuGiorni = function (d, n) { return new Date(d.getTime() + n * 86400000); };",
+          "const hhmm = function (min) { return String(Math.floor(min / 60)).padStart(2, '0') + ':' + String(min % 60).padStart(2, '0'); };",
+          "const lunediCorrente = piuGiorni(oggi, -((oggi.getUTCDay() + 6) % 7));",
+          "const minutiAdesso = (+parti.hour) * 60 + (+parti.minute);",
+          "",
+          "pm.collectionVariables.set('oggi', iso(oggi));",
+          "pm.collectionVariables.set('ieri', iso(piuGiorni(oggi, -1)));",
+          "pm.collectionVariables.set('tra2Giorni', iso(piuGiorni(oggi, 2)));",
+          "pm.collectionVariables.set('tra3Giorni', iso(piuGiorni(oggi, 3)));",
+          "pm.collectionVariables.set('lunediProssimo', iso(piuGiorni(lunediCorrente, 7)));",
+          "pm.collectionVariables.set('oraAdessoRoma', hhmm(minutiAdesso));",
+          "// Intervallo di 43 giorni (oltre il massimo di 42)",
+          "pm.collectionVariables.set('oltre42Da', iso(oggi));",
+          "pm.collectionVariables.set('oltre42A', iso(piuGiorni(oggi, 42)));",
+          "",
+          "// \"Oggi con orario già trascorso\": 08:00-08:15 se a Roma sono già passate le 08:00.",
+          "// Prima delle 08:00 nessuna fascia dell'orario di lavoro di oggi è già trascorsa.",
+          "const passatoOggiPossibile = minutiAdesso > 8 * 60;",
+          "pm.collectionVariables.set('passatoOggiPossibile', String(passatoOggiPossibile));",
+          "pm.collectionVariables.set('oggiPassatoInizio', passatoOggiPossibile ? '08:00' : '00:00');",
+          "pm.collectionVariables.set('oggiPassatoFine', passatoOggiPossibile ? '08:15' : '00:15');",
+          "",
+          "// Scelte casuali fatte una sola volta per esecuzione (alla prima richiesta), così",
+          "// ogni run usa giorni e fasce diverse e non collide con i resti di un run interrotto.",
+          "if (!pm.collectionVariables.get('runId') || pm.info.requestName.indexOf('1.1 ') === 0) {",
+          "    const caso = function (min, max) { return min + Math.floor(Math.random() * (max - min + 1)); };",
+          "    pm.collectionVariables.set('runId', Date.now().toString(36) + caso(100, 999));",
+          "    pm.collectionVariables.set('settimanaBaseOffset', String(caso(2, 5)));   // settimana di lavoro: fra 2-5 settimane",
+          "    pm.collectionVariables.set('giornoBaseOffset', String(caso(0, 4)));      // lun..ven",
+          "    pm.collectionVariables.set('oraBase', String(caso(0, 4) * 2 + 8));       // 08,10,12,14,16",
+          "    pm.collectionVariables.set('settimanaLimiteOffset', String(caso(6, 30))); // settimana del limite ore: fra 6-30 settimane",
+          "}",
+          "const base = +pm.collectionVariables.get('oraBase') * 60;",
+          "const lunBase = piuGiorni(lunediCorrente, 7 * +pm.collectionVariables.get('settimanaBaseOffset'));",
+          "const giornoPrimario = piuGiorni(lunBase, +pm.collectionVariables.get('giornoBaseOffset'));",
+          "pm.collectionVariables.set('baseLun', iso(lunBase));",
+          "pm.collectionVariables.set('baseDom', iso(piuGiorni(lunBase, 6)));",
+          "pm.collectionVariables.set('giornoPrimario', iso(giornoPrimario));",
+          "pm.collectionVariables.set('giornoSecondario', iso(piuGiorni(giornoPrimario, 1)));",
+          "// T1: [base, base+1h]; sovrapposto: [base+30', base+1h30']; adiacente (T2): [base+1h, base+2h]",
+          "pm.collectionVariables.set('t1Inizio', hhmm(base));",
+          "pm.collectionVariables.set('t1Fine', hhmm(base + 60));",
+          "pm.collectionVariables.set('sovrappInizio', hhmm(base + 30));",
+          "pm.collectionVariables.set('sovrappFine', hhmm(base + 90));",
+          "pm.collectionVariables.set('t2Inizio', hhmm(base + 60));",
+          "pm.collectionVariables.set('t2Fine', hhmm(base + 120));",
+          "// Spostamento dell'admin: [base+2h, base+3h] sul giorno secondario",
+          "pm.collectionVariables.set('adminInizio', hhmm(base + 120));",
+          "pm.collectionVariables.set('adminFine', hhmm(base + 180));",
+          "",
+          "const lunLimite = piuGiorni(lunediCorrente, 7 * +pm.collectionVariables.get('settimanaLimiteOffset'));",
+          "pm.collectionVariables.set('limiteLun', iso(lunLimite));",
+          "pm.collectionVariables.set('limiteMar', iso(piuGiorni(lunLimite, 1)));",
+          "pm.collectionVariables.set('limiteMer', iso(piuGiorni(lunLimite, 2)));",
+          "pm.collectionVariables.set('limiteGio', iso(piuGiorni(lunLimite, 3)));"
+        ]
+      }
+    }
+  ],
+  "variable": [
+    {
+      "key": "password",
+      "value": "password123"
+    },
+    {
+      "key": "adminEmail",
+      "value": "admin@unical.it"
+    },
+    {
+      "key": "giuseppeEmail",
+      "value": "giuseppe.conti@unical.it"
+    },
+    {
+      "key": "saraEmail",
+      "value": "sara.romano@unical.it"
+    },
+    {
+      "key": "marcoEmail",
+      "value": "marco@studenti.unical.it"
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Setup",
+      "description": "Login di admin, Giuseppe, Sara e Marco; Marco crea cinque ticket che l'admin assegna a Giuseppe (T1-T4) e a Sara (T5).",
+      "item": [
+        {
+          "name": "1.1 Login admin",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', function () { pm.response.to.have.status(200); });",
+                  "const r = pm.response.json();",
+                  "pm.test('Token JWT presente', function () { pm.expect(r.token).to.be.a('string').and.not.empty; });",
+                  "pm.test('Ruolo ADMIN', function () { pm.expect(r.ruolo).to.eql('ADMIN'); });",
+                  "pm.collectionVariables.set('adminToken', r.token);",
+                  "pm.collectionVariables.set('adminId', r.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{adminEmail}}\",\n  \"password\": \"{{password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "1.2 Login Giuseppe Conti (tecnico)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', function () { pm.response.to.have.status(200); });",
+                  "const r = pm.response.json();",
+                  "pm.test('Token JWT presente', function () { pm.expect(r.token).to.be.a('string').and.not.empty; });",
+                  "pm.test('Ruolo TECNICO', function () { pm.expect(r.ruolo).to.eql('TECNICO'); });",
+                  "pm.collectionVariables.set('giuseppeToken', r.token);",
+                  "pm.collectionVariables.set('giuseppeId', r.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{giuseppeEmail}}\",\n  \"password\": \"{{password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "1.3 Login Sara Romano (tecnico)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', function () { pm.response.to.have.status(200); });",
+                  "const r = pm.response.json();",
+                  "pm.test('Token JWT presente', function () { pm.expect(r.token).to.be.a('string').and.not.empty; });",
+                  "pm.test('Ruolo TECNICO', function () { pm.expect(r.ruolo).to.eql('TECNICO'); });",
+                  "pm.collectionVariables.set('saraToken', r.token);",
+                  "pm.collectionVariables.set('saraId', r.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{saraEmail}}\",\n  \"password\": \"{{password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "1.4 Login Marco Ferrari (studente)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', function () { pm.response.to.have.status(200); });",
+                  "const r = pm.response.json();",
+                  "pm.test('Token JWT presente', function () { pm.expect(r.token).to.be.a('string').and.not.empty; });",
+                  "pm.test('Ruolo STUDENTE', function () { pm.expect(r.ruolo).to.eql('STUDENTE'); });",
+                  "pm.collectionVariables.set('marcoToken', r.token);",
+                  "pm.collectionVariables.set('marcoId', r.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "login"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{marcoEmail}}\",\n  \"password\": \"{{password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "1.5 Zone del campus (Marco)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', function () { pm.response.to.have.status(200); });",
+                  "const zone = pm.response.json();",
+                  "pm.test('Almeno una zona', function () { pm.expect(zone).to.be.an('array').that.is.not.empty; });",
+                  "pm.test('La zona ha id e nome', function () { pm.expect(zone[0]).to.have.property('id'); pm.expect(zone[0]).to.have.property('nome'); });",
+                  "pm.collectionVariables.set('zonaId', zone[0].id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{marcoToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/map/zone",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "map",
+                "zone"
+              ]
+            }
+          }
+        },
+        {
+          "name": "1.6 Crea ticket T1 (Marco)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 201', function () { pm.response.to.have.status(201); });",
+                  "const r = pm.response.json();",
+                  "pm.test('Ticket con id', function () { pm.expect(r.id).to.be.a('string'); });",
+                  "pm.test('Categoria ELETTRICO', function () { pm.expect(r.categoria).to.eql('ELETTRICO'); });",
+                  "pm.test('Stato iniziale ASSEGNATA o IN_ATTESA', function () { pm.expect(['ASSEGNATA', 'IN_ATTESA']).to.include(r.stato); });",
+                  "pm.test('Nessun intervento', function () { pm.expect(r.intervento == null).to.be.true; });",
+                  "pm.collectionVariables.set('ticket1Id', r.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{marcoToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/tickets",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tickets"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"zonaId\": \"{{zonaId}}\",\n  \"cubo\": \"41C\",\n  \"piano\": \"1\",\n  \"titolo\": \"[newman {{runId}}] T1 - Presa non funzionante (presa in carico)\",\n  \"descrizione\": \"Ticket creato dai test automatici del calendario interventi (run {{runId}}). La presa elettrica non eroga corrente.\",\n  \"categoria\": \"ELETTRICO\",\n  \"urgenza\": 3\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "1.7 Crea ticket T2 (Marco)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 201', function () { pm.response.to.have.status(201); });",
+                  "const r = pm.response.json();",
+                  "pm.test('Ticket con id', function () { pm.expect(r.id).to.be.a('string'); });",
+                  "pm.test('Categoria ELETTRICO', function () { pm.expect(r.categoria).to.eql('ELETTRICO'); });",
+                  "pm.test('Stato iniziale ASSEGNATA o IN_ATTESA', function () { pm.expect(['ASSEGNATA', 'IN_ATTESA']).to.include(r.stato); });",
+                  "pm.test('Nessun intervento', function () { pm.expect(r.intervento == null).to.be.true; });",
+                  "pm.collectionVariables.set('ticket2Id', r.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{marcoToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/tickets",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tickets"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"zonaId\": \"{{zonaId}}\",\n  \"cubo\": \"41C\",\n  \"piano\": \"1\",\n  \"titolo\": \"[newman {{runId}}] T2 - Lampada bruciata (sovrapposizione)\",\n  \"descrizione\": \"Ticket creato dai test automatici del calendario interventi (run {{runId}}). La presa elettrica non eroga corrente.\",\n  \"categoria\": \"ELETTRICO\",\n  \"urgenza\": 3\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "1.8 Crea ticket T3 (Marco)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 201', function () { pm.response.to.have.status(201); });",
+                  "const r = pm.response.json();",
+                  "pm.test('Ticket con id', function () { pm.expect(r.id).to.be.a('string'); });",
+                  "pm.test('Categoria ELETTRICO', function () { pm.expect(r.categoria).to.eql('ELETTRICO'); });",
+                  "pm.test('Stato iniziale ASSEGNATA o IN_ATTESA', function () { pm.expect(['ASSEGNATA', 'IN_ATTESA']).to.include(r.stato); });",
+                  "pm.test('Nessun intervento', function () { pm.expect(r.intervento == null).to.be.true; });",
+                  "pm.collectionVariables.set('ticket3Id', r.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{marcoToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/tickets",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tickets"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"zonaId\": \"{{zonaId}}\",\n  \"cubo\": \"41C\",\n  \"piano\": \"1\",\n  \"titolo\": \"[newman {{runId}}] T3 - Quadro elettrico (riempimento settimana)\",\n  \"descrizione\": \"Ticket creato dai test automatici del calendario interventi (run {{runId}}). La presa elettrica non eroga corrente.\",\n  \"categoria\": \"ELETTRICO\",\n  \"urgenza\": 3\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "1.9 Crea ticket T4 (Marco)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 201', function () { pm.response.to.have.status(201); });",
+                  "const r = pm.response.json();",
+                  "pm.test('Ticket con id', function () { pm.expect(r.id).to.be.a('string'); });",
+                  "pm.test('Categoria ELETTRICO', function () { pm.expect(r.categoria).to.eql('ELETTRICO'); });",
+                  "pm.test('Stato iniziale ASSEGNATA o IN_ATTESA', function () { pm.expect(['ASSEGNATA', 'IN_ATTESA']).to.include(r.stato); });",
+                  "pm.test('Nessun intervento', function () { pm.expect(r.intervento == null).to.be.true; });",
+                  "pm.collectionVariables.set('ticket4Id', r.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{marcoToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/tickets",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tickets"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"zonaId\": \"{{zonaId}}\",\n  \"cubo\": \"41C\",\n  \"piano\": \"1\",\n  \"titolo\": \"[newman {{runId}}] T4 - Interruttore guasto (limite ore)\",\n  \"descrizione\": \"Ticket creato dai test automatici del calendario interventi (run {{runId}}). La presa elettrica non eroga corrente.\",\n  \"categoria\": \"ELETTRICO\",\n  \"urgenza\": 3\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "1.10 Crea ticket T5 (Marco)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 201', function () { pm.response.to.have.status(201); });",
+                  "const r = pm.response.json();",
+                  "pm.test('Ticket con id', function () { pm.expect(r.id).to.be.a('string'); });",
+                  "pm.test('Categoria ELETTRICO', function () { pm.expect(r.categoria).to.eql('ELETTRICO'); });",
+                  "pm.test('Stato iniziale ASSEGNATA o IN_ATTESA', function () { pm.expect(['ASSEGNATA', 'IN_ATTESA']).to.include(r.stato); });",
+                  "pm.test('Nessun intervento', function () { pm.expect(r.intervento == null).to.be.true; });",
+                  "pm.collectionVariables.set('ticket5Id', r.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{marcoToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/tickets",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tickets"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"zonaId\": \"{{zonaId}}\",\n  \"cubo\": \"41C\",\n  \"piano\": \"1\",\n  \"titolo\": \"[newman {{runId}}] T5 - Presa del laboratorio (calendario di Sara)\",\n  \"descrizione\": \"Ticket creato dai test automatici del calendario interventi (run {{runId}}). La presa elettrica non eroga corrente.\",\n  \"categoria\": \"ELETTRICO\",\n  \"urgenza\": 3\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "1.11 Admin assegna T1 a Giuseppe",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', function () { pm.response.to.have.status(200); });",
+                  "const r = pm.response.json();",
+                  "pm.test('Stato ASSEGNATA', function () { pm.expect(r.stato).to.eql('ASSEGNATA'); });",
+                  "pm.test('Tecnico corretto', function () { pm.expect(r.tecnico.id).to.eql(pm.collectionVariables.get('giuseppeId')); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/tickets/{{ticket1Id}}/assegna",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "tickets",
+                "{{ticket1Id}}",
+                "assegna"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"tecnicoId\": \"{{giuseppeId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "1.12 Admin assegna T2 a Giuseppe",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', function () { pm.response.to.have.status(200); });",
+                  "const r = pm.response.json();",
+                  "pm.test('Stato ASSEGNATA', function () { pm.expect(r.stato).to.eql('ASSEGNATA'); });",
+                  "pm.test('Tecnico corretto', function () { pm.expect(r.tecnico.id).to.eql(pm.collectionVariables.get('giuseppeId')); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/tickets/{{ticket2Id}}/assegna",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "tickets",
+                "{{ticket2Id}}",
+                "assegna"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"tecnicoId\": \"{{giuseppeId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "1.13 Admin assegna T3 a Giuseppe",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', function () { pm.response.to.have.status(200); });",
+                  "const r = pm.response.json();",
+                  "pm.test('Stato ASSEGNATA', function () { pm.expect(r.stato).to.eql('ASSEGNATA'); });",
+                  "pm.test('Tecnico corretto', function () { pm.expect(r.tecnico.id).to.eql(pm.collectionVariables.get('giuseppeId')); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/tickets/{{ticket3Id}}/assegna",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "tickets",
+                "{{ticket3Id}}",
+                "assegna"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"tecnicoId\": \"{{giuseppeId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "1.14 Admin assegna T4 a Giuseppe",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', function () { pm.response.to.have.status(200); });",
+                  "const r = pm.response.json();",
+                  "pm.test('Stato ASSEGNATA', function () { pm.expect(r.stato).to.eql('ASSEGNATA'); });",
+                  "pm.test('Tecnico corretto', function () { pm.expect(r.tecnico.id).to.eql(pm.collectionVariables.get('giuseppeId')); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/tickets/{{ticket4Id}}/assegna",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "tickets",
+                "{{ticket4Id}}",
+                "assegna"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"tecnicoId\": \"{{giuseppeId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "1.15 Admin assegna T5 a Sara",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', function () { pm.response.to.have.status(200); });",
+                  "const r = pm.response.json();",
+                  "pm.test('Stato ASSEGNATA', function () { pm.expect(r.stato).to.eql('ASSEGNATA'); });",
+                  "pm.test('Tecnico corretto', function () { pm.expect(r.tecnico.id).to.eql(pm.collectionVariables.get('saraId')); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/tickets/{{ticket5Id}}/assegna",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "tickets",
+                "{{ticket5Id}}",
+                "assegna"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"tecnicoId\": \"{{saraId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Validazioni",
+      "description": "Presa in carico di T1 con dati non validi: tutte 400 e il ticket resta ASSEGNATA.",
+      "item": [
+        {
+          "name": "2.1 Data passata (ieri) → 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 400', function () { pm.response.to.have.status(400); });",
+                  "let body = {};",
+                  "try { body = pm.response.json(); } catch (e) {}",
+                  "pm.test('error = \"Intervento nel passato\"', function () { pm.expect(body.error).to.eql('Intervento nel passato'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{giuseppeToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/tickets/{{ticket1Id}}/prendi-in-carico",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tickets",
+                "{{ticket1Id}}",
+                "prendi-in-carico"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"data\": \"{{ieri}}\",\n  \"oraInizio\": \"09:00\",\n  \"oraFine\": \"10:00\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "2.2 Oggi con orario già trascorso → 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 400', function () { pm.response.to.have.status(400); });",
+                  "let body = {};",
+                  "try { body = pm.response.json(); } catch (e) {}",
+                  "",
+                  "",
+                  "if (pm.collectionVariables.get('passatoOggiPossibile') === 'true') {",
+                  "    pm.test('error = \"Intervento nel passato\"', function () { pm.expect(body.error).to.eql('Intervento nel passato'); });",
+                  "} else {",
+                  "    console.warn('Prima delle 08:00 a Roma non esiste una fascia di oggi già trascorsa dentro l\\'orario di lavoro: verificato solo il 400.');",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{giuseppeToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/tickets/{{ticket1Id}}/prendi-in-carico",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tickets",
+                "{{ticket1Id}}",
+                "prendi-in-carico"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"data\": \"{{oggi}}\",\n  \"oraInizio\": \"{{oggiPassatoInizio}}\",\n  \"oraFine\": \"{{oggiPassatoFine}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "2.3 Orario non multiplo di 15 minuti → 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 400', function () { pm.response.to.have.status(400); });",
+                  "let body = {};",
+                  "try { body = pm.response.json(); } catch (e) {}",
+                  "pm.test('error = \"Orario non valido\"', function () { pm.expect(body.error).to.eql('Orario non valido'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{giuseppeToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/tickets/{{ticket1Id}}/prendi-in-carico",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tickets",
+                "{{ticket1Id}}",
+                "prendi-in-carico"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"data\": \"{{tra2Giorni}}\",\n  \"oraInizio\": \"09:10\",\n  \"oraFine\": \"10:10\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "2.4 Fine prima dell'inizio → 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 400', function () { pm.response.to.have.status(400); });",
+                  "let body = {};",
+                  "try { body = pm.response.json(); } catch (e) {}",
+                  "pm.test('error = \"Orario non valido\"', function () { pm.expect(body.error).to.eql('Orario non valido'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{giuseppeToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/tickets/{{ticket1Id}}/prendi-in-carico",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tickets",
+                "{{ticket1Id}}",
+                "prendi-in-carico"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"data\": \"{{tra2Giorni}}\",\n  \"oraInizio\": \"11:00\",\n  \"oraFine\": \"10:00\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "2.5 Prima dell'apertura (07:00) → 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 400', function () { pm.response.to.have.status(400); });",
+                  "let body = {};",
+                  "try { body = pm.response.json(); } catch (e) {}",
+                  "pm.test('error = \"Orario non valido\"', function () { pm.expect(body.error).to.eql('Orario non valido'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{giuseppeToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/tickets/{{ticket1Id}}/prendi-in-carico",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tickets",
+                "{{ticket1Id}}",
+                "prendi-in-carico"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"data\": \"{{tra2Giorni}}\",\n  \"oraInizio\": \"07:00\",\n  \"oraFine\": \"08:00\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "2.6 Dopo la chiusura (fine 21:00) → 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 400', function () { pm.response.to.have.status(400); });",
+                  "let body = {};",
+                  "try { body = pm.response.json(); } catch (e) {}",
+                  "pm.test('error = \"Orario non valido\"', function () { pm.expect(body.error).to.eql('Orario non valido'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{giuseppeToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/tickets/{{ticket1Id}}/prendi-in-carico",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tickets",
+                "{{ticket1Id}}",
+                "prendi-in-carico"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"data\": \"{{tra2Giorni}}\",\n  \"oraInizio\": \"19:00\",\n  \"oraFine\": \"21:00\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "2.7 Ora \"25:00\" → 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 400', function () { pm.response.to.have.status(400); });",
+                  "let body = {};",
+                  "try { body = pm.response.json(); } catch (e) {}",
+                  "pm.test('error = \"Richiesta non leggibile\"', function () { pm.expect(body.error).to.eql('Richiesta non leggibile'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{giuseppeToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/tickets/{{ticket1Id}}/prendi-in-carico",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tickets",
+                "{{ticket1Id}}",
+                "prendi-in-carico"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"data\": \"{{tra2Giorni}}\",\n  \"oraInizio\": \"25:00\",\n  \"oraFine\": \"26:00\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "2.8 Il ticket T1 è ancora ASSEGNATA e senza intervento",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', function () { pm.response.to.have.status(200); });",
+                  "const r = pm.response.json();",
+                  "pm.test('Stato ASSEGNATA', function () { pm.expect(r.stato).to.eql('ASSEGNATA'); });",
+                  "pm.test('Nessun intervento salvato', function () { pm.expect(r.intervento == null).to.be.true; });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{giuseppeToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/tickets/{{ticket1Id}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tickets",
+                "{{ticket1Id}}"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. PATCH stato",
+      "description": "ASSEGNATA → IN_LAVORAZIONE passa solo dalla presa in carico.",
+      "item": [
+        {
+          "name": "3.1 PATCH stato IN_LAVORAZIONE senza presa in carico → 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 400', function () { pm.response.to.have.status(400); });",
+                  "let body = {};",
+                  "try { body = pm.response.json(); } catch (e) {}",
+                  "pm.test('error = \"Transizione di stato non valida\"', function () { pm.expect(body.error).to.eql('Transizione di stato non valida'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{giuseppeToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/tickets/{{ticket1Id}}/stato",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tickets",
+                "{{ticket1Id}}",
+                "stato"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"statoNuovo\": \"IN_LAVORAZIONE\",\n  \"nota\": \"tentativo senza data e orario\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. Presa in carico",
+      "description": "Presa in carico valida di T1 e ripetizione.",
+      "item": [
+        {
+          "name": "4.1 Presa in carico valida di T1 → 200",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', function () { pm.response.to.have.status(200); });",
+                  "const r = pm.response.json();",
+                  "pm.test('Stato IN_LAVORAZIONE', function () { pm.expect(r.stato).to.eql('IN_LAVORAZIONE'); });",
+                  "pm.test('Intervento presente', function () { pm.expect(r.intervento).to.be.an('object'); });",
+                  "const i = r.intervento || {};",
+                  "pm.test('Intervento: data', function () { pm.expect(i.data).to.eql(pm.collectionVariables.get('giornoPrimario')); });",
+                  "pm.test('Intervento: oraInizio e oraFine', function () {",
+                  "    pm.expect(i.oraInizio).to.eql(pm.collectionVariables.get('t1Inizio'));",
+                  "    pm.expect(i.oraFine).to.eql(pm.collectionVariables.get('t1Fine'));",
+                  "});",
+                  "pm.test('Intervento: durataMinuti = 60', function () { pm.expect(i.durataMinuti).to.eql(60); });",
+                  "pm.test('Intervento: statoIntervento PROGRAMMATO', function () { pm.expect(i.statoIntervento).to.eql('PROGRAMMATO'); });",
+                  "pm.test('Intervento: tecnico e ticket', function () {",
+                  "    pm.expect(i.tecnicoId).to.eql(pm.collectionVariables.get('giuseppeId'));",
+                  "    pm.expect(i.ticketId).to.eql(pm.collectionVariables.get('ticket1Id'));",
+                  "});",
+                  "pm.collectionVariables.set('intervento1Id', i.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{giuseppeToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/tickets/{{ticket1Id}}/prendi-in-carico",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tickets",
+                "{{ticket1Id}}",
+                "prendi-in-carico"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"data\": \"{{giornoPrimario}}\",\n  \"oraInizio\": \"{{t1Inizio}}\",\n  \"oraFine\": \"{{t1Fine}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "4.2 Ripetere la presa in carico su T1 → 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 400', function () { pm.response.to.have.status(400); });",
+                  "let body = {};",
+                  "try { body = pm.response.json(); } catch (e) {}",
+                  "pm.test('error = \"Transizione di stato non valida\"', function () { pm.expect(body.error).to.eql('Transizione di stato non valida'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{giuseppeToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/tickets/{{ticket1Id}}/prendi-in-carico",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tickets",
+                "{{ticket1Id}}",
+                "prendi-in-carico"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"data\": \"{{giornoSecondario}}\",\n  \"oraInizio\": \"{{t1Inizio}}\",\n  \"oraFine\": \"{{t1Fine}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "5. Sovrapposizione",
+      "description": "T2 sovrapposto a T1 (409) e adiacente (200).",
+      "item": [
+        {
+          "name": "5.1 T2 sovrapposto a T1 → 409",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 409', function () { pm.response.to.have.status(409); });",
+                  "let body = {};",
+                  "try { body = pm.response.json(); } catch (e) {}",
+                  "pm.test('error = \"Intervento sovrapposto\"', function () { pm.expect(body.error).to.eql('Intervento sovrapposto'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{giuseppeToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/tickets/{{ticket2Id}}/prendi-in-carico",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tickets",
+                "{{ticket2Id}}",
+                "prendi-in-carico"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"data\": \"{{giornoPrimario}}\",\n  \"oraInizio\": \"{{sovrappInizio}}\",\n  \"oraFine\": \"{{sovrappFine}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "5.2 T2 adiacente a T1 (inizia quando T1 finisce) → 200",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', function () { pm.response.to.have.status(200); });",
+                  "const r = pm.response.json();",
+                  "pm.test('Stato IN_LAVORAZIONE', function () { pm.expect(r.stato).to.eql('IN_LAVORAZIONE'); });",
+                  "pm.test('Intervento adiacente', function () {",
+                  "    pm.expect(r.intervento.data).to.eql(pm.collectionVariables.get('giornoPrimario'));",
+                  "    pm.expect(r.intervento.oraInizio).to.eql(pm.collectionVariables.get('t1Fine'));",
+                  "    pm.expect(r.intervento.oraFine).to.eql(pm.collectionVariables.get('t2Fine'));",
+                  "});",
+                  "pm.collectionVariables.set('intervento2Id', r.intervento.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{giuseppeToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/tickets/{{ticket2Id}}/prendi-in-carico",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tickets",
+                "{{ticket2Id}}",
+                "prendi-in-carico"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"data\": \"{{giornoPrimario}}\",\n  \"oraInizio\": \"{{t2Inizio}}\",\n  \"oraFine\": \"{{t2Fine}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "6. Limite ore settimanali",
+      "description": "In una settimana lontana: residuo portato a un valore noto, poi residuo + 15 minuti (409) ed esattamente il residuo (200).",
+      "item": [
+        {
+          "name": "6.1 Riepilogo ore della settimana del limite (iniziale)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', function () { pm.response.to.have.status(200); });",
+                  "const r = pm.response.json();",
+                  "pm.test('Settimana lunedì-domenica corretta', function () {",
+                  "    pm.expect(r.settimanaInizio).to.eql(pm.collectionVariables.get('limiteLun'));",
+                  "});",
+                  "pm.test('Campi numerici presenti', function () {",
+                  "    pm.expect(r.oreUsateMinuti).to.be.a('number');",
+                  "    pm.expect(r.oreMassimeMinuti).to.be.a('number');",
+                  "    pm.expect(r.minutiRimanenti).to.be.a('number');",
+                  "});",
+                  "",
+                  "// Porta i minuti rimanenti a un valore noto (al più 600 = 10h) con un intervento di",
+                  "// riempimento il lunedì; poi il martedì si pianifica esattamente il residuo.",
+                  "const hhmm = function (min) { return String(Math.floor(min / 60)).padStart(2, '0') + ':' + String(min % 60).padStart(2, '0'); };",
+                  "const rem = r.minutiRimanenti;",
+                  "const riempimento = rem > 600 ? rem - 600 : 0;",
+                  "const esatto = rem - riempimento;",
+                  "pm.test('Settimana del limite abbastanza libera per il test', function () {",
+                  "    pm.expect(esatto, 'minuti rimanenti nella settimana del ' + r.settimanaInizio).to.be.at.least(15);",
+                  "    pm.expect(riempimento, 'riempimento in un solo giorno (max 12h)').to.be.at.most(720);",
+                  "});",
+                  "pm.collectionVariables.set('limiteRiempimentoMin', String(riempimento));",
+                  "pm.collectionVariables.set('limiteRiempimentoFine', hhmm(480 + riempimento));",
+                  "pm.collectionVariables.set('limiteEsattoMin', String(esatto));",
+                  "pm.collectionVariables.set('limiteEsattoFine', hhmm(480 + esatto));",
+                  "pm.collectionVariables.set('limiteOltreFine', hhmm(480 + esatto + 15));",
+                  "console.log('Settimana ' + r.settimanaInizio + ': rimanenti ' + rem + ' min, riempimento ' + riempimento + ' min, esatto ' + esatto + ' min');"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{giuseppeToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/interventi/riepilogo-ore?data={{limiteLun}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "interventi",
+                "riepilogo-ore"
+              ],
+              "query": [
+                {
+                  "key": "data",
+                  "value": "{{limiteLun}}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "6.2 Riempimento della settimana (T3, lunedì)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.collectionVariables.get('limiteRiempimentoMin') === '0') {",
+                  "    console.log('Nessun riempimento necessario: richiesta saltata');",
+                  "    pm.execution.skipRequest();",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', function () { pm.response.to.have.status(200); });",
+                  "const r = pm.response.json();",
+                  "pm.test('Durata del riempimento', function () {",
+                  "    pm.expect(r.intervento.durataMinuti).to.eql(+pm.collectionVariables.get('limiteRiempimentoMin'));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{giuseppeToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/tickets/{{ticket3Id}}/prendi-in-carico",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tickets",
+                "{{ticket3Id}}",
+                "prendi-in-carico"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"data\": \"{{limiteLun}}\",\n  \"oraInizio\": \"08:00\",\n  \"oraFine\": \"{{limiteRiempimentoFine}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "6.3 Un quarto d'ora oltre il massimo (T4, martedì) → 409",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 409', function () { pm.response.to.have.status(409); });",
+                  "let body = {};",
+                  "try { body = pm.response.json(); } catch (e) {}",
+                  "pm.test('error = \"Ore settimanali superate\"', function () { pm.expect(body.error).to.eql('Ore settimanali superate'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{giuseppeToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/tickets/{{ticket4Id}}/prendi-in-carico",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tickets",
+                "{{ticket4Id}}",
+                "prendi-in-carico"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"data\": \"{{limiteMar}}\",\n  \"oraInizio\": \"08:00\",\n  \"oraFine\": \"{{limiteOltreFine}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "6.4 Esattamente il massimo (T4, martedì) → 200",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', function () { pm.response.to.have.status(200); });",
+                  "const r = pm.response.json();",
+                  "pm.test('Stato IN_LAVORAZIONE', function () { pm.expect(r.stato).to.eql('IN_LAVORAZIONE'); });",
+                  "pm.test('Durata = minuti rimanenti', function () {",
+                  "    pm.expect(r.intervento.durataMinuti).to.eql(+pm.collectionVariables.get('limiteEsattoMin'));",
+                  "});",
+                  "pm.collectionVariables.set('intervento4Id', r.intervento.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{giuseppeToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/tickets/{{ticket4Id}}/prendi-in-carico",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tickets",
+                "{{ticket4Id}}",
+                "prendi-in-carico"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"data\": \"{{limiteMar}}\",\n  \"oraInizio\": \"08:00\",\n  \"oraFine\": \"{{limiteEsattoFine}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "6.5 Riepilogo ore con minutiRimanenti = 0",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', function () { pm.response.to.have.status(200); });",
+                  "const r = pm.response.json();",
+                  "pm.test('Settimana lunedì-domenica corretta', function () {",
+                  "    pm.expect(r.settimanaInizio).to.eql(pm.collectionVariables.get('limiteLun'));",
+                  "});",
+                  "pm.test('Campi numerici presenti', function () {",
+                  "    pm.expect(r.oreUsateMinuti).to.be.a('number');",
+                  "    pm.expect(r.oreMassimeMinuti).to.be.a('number');",
+                  "    pm.expect(r.minutiRimanenti).to.be.a('number');",
+                  "});",
+                  "",
+                  "pm.test('minutiRimanenti = 0', function () { pm.expect(r.minutiRimanenti).to.eql(0); });",
+                  "pm.test('oreUsateMinuti = oreMassimeMinuti', function () { pm.expect(r.oreUsateMinuti).to.eql(r.oreMassimeMinuti); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{giuseppeToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/interventi/riepilogo-ore?data={{limiteMer}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "interventi",
+                "riepilogo-ore"
+              ],
+              "query": [
+                {
+                  "key": "data",
+                  "value": "{{limiteMer}}"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "7. Spostamento",
+      "description": "Spostamento dell'intervento di T1 da parte di altro tecnico, titolare e admin; casi di errore.",
+      "item": [
+        {
+          "name": "7.1 Un altro tecnico (Sara) sposta l'intervento di Giuseppe → 403",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 403', function () { pm.response.to.have.status(403); });",
+                  "let body = {};",
+                  "try { body = pm.response.json(); } catch (e) {}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{saraToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/interventi/{{intervento1Id}}/sposta",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "interventi",
+                "{{intervento1Id}}",
+                "sposta"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"data\": \"{{giornoSecondario}}\",\n  \"oraInizio\": \"{{t1Inizio}}\",\n  \"oraFine\": \"{{t1Fine}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "7.2 Il tecnico proprietario sposta l'intervento → 200",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', function () { pm.response.to.have.status(200); });",
+                  "const r = pm.response.json();",
+                  "pm.test('Stesso intervento', function () { pm.expect(r.id).to.eql(pm.collectionVariables.get('intervento1Id')); });",
+                  "pm.test('Nuova data e fascia', function () {",
+                  "    pm.expect(r.data).to.eql(pm.collectionVariables.get('giornoSecondario'));",
+                  "    pm.expect(r.oraInizio).to.eql(pm.collectionVariables.get('t1Inizio'));",
+                  "    pm.expect(r.oraFine).to.eql(pm.collectionVariables.get('t1Fine'));",
+                  "});",
+                  "pm.test('Resta del tecnico titolare e PROGRAMMATO', function () {",
+                  "    pm.expect(r.tecnicoId).to.eql(pm.collectionVariables.get('giuseppeId'));",
+                  "    pm.expect(r.statoIntervento).to.eql('PROGRAMMATO');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{giuseppeToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/interventi/{{intervento1Id}}/sposta",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "interventi",
+                "{{intervento1Id}}",
+                "sposta"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"data\": \"{{giornoSecondario}}\",\n  \"oraInizio\": \"{{t1Inizio}}\",\n  \"oraFine\": \"{{t1Fine}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "7.3 L'admin sposta l'intervento → 200",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', function () { pm.response.to.have.status(200); });",
+                  "const r = pm.response.json();",
+                  "pm.test('Stesso intervento', function () { pm.expect(r.id).to.eql(pm.collectionVariables.get('intervento1Id')); });",
+                  "pm.test('Nuova data e fascia', function () {",
+                  "    pm.expect(r.data).to.eql(pm.collectionVariables.get('giornoSecondario'));",
+                  "    pm.expect(r.oraInizio).to.eql(pm.collectionVariables.get('adminInizio'));",
+                  "    pm.expect(r.oraFine).to.eql(pm.collectionVariables.get('adminFine'));",
+                  "});",
+                  "pm.test('Resta del tecnico titolare e PROGRAMMATO', function () {",
+                  "    pm.expect(r.tecnicoId).to.eql(pm.collectionVariables.get('giuseppeId'));",
+                  "    pm.expect(r.statoIntervento).to.eql('PROGRAMMATO');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/interventi/{{intervento1Id}}/sposta",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "interventi",
+                "{{intervento1Id}}",
+                "sposta"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"data\": \"{{giornoSecondario}}\",\n  \"oraInizio\": \"{{adminInizio}}\",\n  \"oraFine\": \"{{adminFine}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "7.4 Spostamento nel passato → 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 400', function () { pm.response.to.have.status(400); });",
+                  "let body = {};",
+                  "try { body = pm.response.json(); } catch (e) {}",
+                  "pm.test('error = \"Intervento nel passato\"', function () { pm.expect(body.error).to.eql('Intervento nel passato'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{giuseppeToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/interventi/{{intervento1Id}}/sposta",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "interventi",
+                "{{intervento1Id}}",
+                "sposta"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"data\": \"{{ieri}}\",\n  \"oraInizio\": \"09:00\",\n  \"oraFine\": \"10:00\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "7.5 Spostamento su fascia occupata (T2) → 409",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 409', function () { pm.response.to.have.status(409); });",
+                  "let body = {};",
+                  "try { body = pm.response.json(); } catch (e) {}",
+                  "pm.test('error = \"Intervento sovrapposto\"', function () { pm.expect(body.error).to.eql('Intervento sovrapposto'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{giuseppeToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/interventi/{{intervento1Id}}/sposta",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "interventi",
+                "{{intervento1Id}}",
+                "sposta"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"data\": \"{{giornoPrimario}}\",\n  \"oraInizio\": \"{{t2Inizio}}\",\n  \"oraFine\": \"{{t2Fine}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "7.6 Spostamento verso la settimana piena → 409",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 409', function () { pm.response.to.have.status(409); });",
+                  "let body = {};",
+                  "try { body = pm.response.json(); } catch (e) {}",
+                  "pm.test('error = \"Ore settimanali superate\"', function () { pm.expect(body.error).to.eql('Ore settimanali superate'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{giuseppeToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/interventi/{{intervento1Id}}/sposta",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "interventi",
+                "{{intervento1Id}}",
+                "sposta"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"data\": \"{{limiteGio}}\",\n  \"oraInizio\": \"08:00\",\n  \"oraFine\": \"09:00\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "8. Visibilità",
+      "description": "Calendario del tecnico e dell'admin, limite di 42 giorni, ruoli.",
+      "item": [
+        {
+          "name": "8.1 Sara prende in carico T5 (preparazione)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', function () { pm.response.to.have.status(200); });",
+                  "const r = pm.response.json();",
+                  "pm.test('Intervento di Sara', function () { pm.expect(r.intervento.tecnicoId).to.eql(pm.collectionVariables.get('saraId')); });",
+                  "pm.collectionVariables.set('intervento5Id', r.intervento.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{saraToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/tickets/{{ticket5Id}}/prendi-in-carico",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "tickets",
+                "{{ticket5Id}}",
+                "prendi-in-carico"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"data\": \"{{giornoPrimario}}\",\n  \"oraInizio\": \"{{t1Inizio}}\",\n  \"oraFine\": \"{{t1Fine}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "8.2 /api/interventi/miei mostra solo gli interventi di Giuseppe",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', function () { pm.response.to.have.status(200); });",
+                  "const lista = pm.response.json();",
+                  "const ids = lista.map(function (i) { return i.id; });",
+                  "pm.test('Tutti gli interventi sono di Giuseppe', function () {",
+                  "    lista.forEach(function (i) { pm.expect(i.tecnicoId).to.eql(pm.collectionVariables.get('giuseppeId')); });",
+                  "});",
+                  "pm.test('Contiene gli interventi di T1 e T2', function () {",
+                  "    pm.expect(ids).to.include(pm.collectionVariables.get('intervento1Id'));",
+                  "    pm.expect(ids).to.include(pm.collectionVariables.get('intervento2Id'));",
+                  "});",
+                  "pm.test('Non contiene l\\'intervento di Sara', function () { pm.expect(ids).to.not.include(pm.collectionVariables.get('intervento5Id')); });",
+                  "pm.test('Ordinati per data e ora', function () {",
+                  "    const chiavi = lista.map(function (i) { return i.data + ' ' + i.oraInizio; });",
+                  "    pm.expect(chiavi).to.eql(chiavi.slice().sort());",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{giuseppeToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/interventi/miei?da={{baseLun}}&a={{baseDom}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "interventi",
+                "miei"
+              ],
+              "query": [
+                {
+                  "key": "da",
+                  "value": "{{baseLun}}"
+                },
+                {
+                  "key": "a",
+                  "value": "{{baseDom}}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "8.3 /api/admin/interventi mostra gli interventi di più tecnici",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', function () { pm.response.to.have.status(200); });",
+                  "const lista = pm.response.json();",
+                  "const ids = lista.map(function (i) { return i.id; });",
+                  "const tecnici = new Set(lista.map(function (i) { return i.tecnicoId; }));",
+                  "pm.test('Contiene interventi di Giuseppe e di Sara', function () {",
+                  "    pm.expect(ids).to.include(pm.collectionVariables.get('intervento1Id'));",
+                  "    pm.expect(ids).to.include(pm.collectionVariables.get('intervento5Id'));",
+                  "});",
+                  "pm.test('Almeno due tecnici diversi', function () { pm.expect(tecnici.size).to.be.at.least(2); });",
+                  "pm.test('Campi principali presenti', function () {",
+                  "    lista.forEach(function (i) { pm.expect(i).to.include.keys('id', 'ticketId', 'tecnicoId', 'tecnicoNome', 'data', 'oraInizio', 'oraFine', 'durataMinuti', 'statoIntervento'); });",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/interventi?da={{baseLun}}&a={{baseDom}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "interventi"
+              ],
+              "query": [
+                {
+                  "key": "da",
+                  "value": "{{baseLun}}"
+                },
+                {
+                  "key": "a",
+                  "value": "{{baseDom}}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "8.4 /api/interventi/miei con intervallo oltre 42 giorni → 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 400', function () { pm.response.to.have.status(400); });",
+                  "let body = {};",
+                  "try { body = pm.response.json(); } catch (e) {}",
+                  "pm.test('error = \"Richiesta non valida\"', function () { pm.expect(body.error).to.eql('Richiesta non valida'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{giuseppeToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/interventi/miei?da={{oltre42Da}}&a={{oltre42A}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "interventi",
+                "miei"
+              ],
+              "query": [
+                {
+                  "key": "da",
+                  "value": "{{oltre42Da}}"
+                },
+                {
+                  "key": "a",
+                  "value": "{{oltre42A}}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "8.5 /api/admin/interventi con intervallo oltre 42 giorni → 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 400', function () { pm.response.to.have.status(400); });",
+                  "let body = {};",
+                  "try { body = pm.response.json(); } catch (e) {}",
+                  "pm.test('error = \"Richiesta non valida\"', function () { pm.expect(body.error).to.eql('Richiesta non valida'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/interventi?da={{oltre42Da}}&a={{oltre42A}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "interventi"
+              ],
+              "query": [
+                {
+                  "key": "da",
+                  "value": "{{oltre42Da}}"
+                },
+                {
+                  "key": "a",
+                  "value": "{{oltre42A}}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "8.6 Admin su /api/interventi/miei → 403",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 403', function () { pm.response.to.have.status(403); });",
+                  "let body = {};",
+                  "try { body = pm.response.json(); } catch (e) {}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/interventi/miei?da={{baseLun}}&a={{baseDom}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "interventi",
+                "miei"
+              ],
+              "query": [
+                {
+                  "key": "da",
+                  "value": "{{baseLun}}"
+                },
+                {
+                  "key": "a",
+                  "value": "{{baseDom}}"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "9. Pulizia",
+      "description": "Eliminazione dei ticket creati (e con loro degli interventi).",
+      "item": [
+        {
+          "name": "9.1 Elimina ticket T1",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.collectionVariables.get('ticket1Id')) {",
+                  "    console.log('T1 non creato: niente da eliminare');",
+                  "    pm.execution.skipRequest();",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 204', function () { pm.response.to.have.status(204); });",
+                  "pm.collectionVariables.unset('ticket1Id');"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/tickets/{{ticket1Id}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "tickets",
+                "{{ticket1Id}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "9.2 Elimina ticket T2",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.collectionVariables.get('ticket2Id')) {",
+                  "    console.log('T2 non creato: niente da eliminare');",
+                  "    pm.execution.skipRequest();",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 204', function () { pm.response.to.have.status(204); });",
+                  "pm.collectionVariables.unset('ticket2Id');"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/tickets/{{ticket2Id}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "tickets",
+                "{{ticket2Id}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "9.3 Elimina ticket T3",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.collectionVariables.get('ticket3Id')) {",
+                  "    console.log('T3 non creato: niente da eliminare');",
+                  "    pm.execution.skipRequest();",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 204', function () { pm.response.to.have.status(204); });",
+                  "pm.collectionVariables.unset('ticket3Id');"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/tickets/{{ticket3Id}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "tickets",
+                "{{ticket3Id}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "9.4 Elimina ticket T4",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.collectionVariables.get('ticket4Id')) {",
+                  "    console.log('T4 non creato: niente da eliminare');",
+                  "    pm.execution.skipRequest();",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 204', function () { pm.response.to.have.status(204); });",
+                  "pm.collectionVariables.unset('ticket4Id');"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/tickets/{{ticket4Id}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "tickets",
+                "{{ticket4Id}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "9.5 Elimina ticket T5",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.collectionVariables.get('ticket5Id')) {",
+                  "    console.log('T5 non creato: niente da eliminare');",
+                  "    pm.execution.skipRequest();",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 204', function () { pm.response.to.have.status(204); });",
+                  "pm.collectionVariables.unset('ticket5Id');"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/tickets/{{ticket5Id}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "tickets",
+                "{{ticket5Id}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "9.6 Gli interventi di T1 e T5 non sono più nel calendario",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', function () { pm.response.to.have.status(200); });",
+                  "const ids = pm.response.json().map(function (i) { return i.id; });",
+                  "pm.test('Interventi eliminati con i ticket', function () {",
+                  "    pm.expect(ids).to.not.include(pm.collectionVariables.get('intervento1Id'));",
+                  "    pm.expect(ids).to.not.include(pm.collectionVariables.get('intervento5Id'));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/interventi?da={{baseLun}}&a={{baseDom}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "interventi"
+              ],
+              "query": [
+                {
+                  "key": "da",
+                  "value": "{{baseLun}}"
+                },
+                {
+                  "key": "a",
+                  "value": "{{baseDom}}"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

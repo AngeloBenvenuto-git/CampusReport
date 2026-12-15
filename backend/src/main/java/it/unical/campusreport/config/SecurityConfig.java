@@ -69,6 +69,15 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.GET, "/api/tickets/assegnati").hasAnyRole("TECNICO", "ADMIN")
                 .requestMatchers(HttpMethod.PATCH, "/api/tickets/*/stato").hasAnyRole("TECNICO", "ADMIN")
                 .requestMatchers(HttpMethod.POST, "/api/tickets/*/rifiuta").hasRole("TECNICO")
+                // Calendario: presa in carico con intervento e pianificazione dei ticket già in lavorazione
+                .requestMatchers(HttpMethod.POST, "/api/tickets/*/prendi-in-carico", "/api/tickets/*/intervento")
+                    .hasRole("TECNICO")
+                // Calendario interventi
+                .requestMatchers(HttpMethod.GET, "/api/interventi/miei", "/api/interventi/da-pianificare")
+                    .hasRole("TECNICO")
+                .requestMatchers(HttpMethod.GET, "/api/interventi/riepilogo-ore").hasAnyRole("TECNICO", "ADMIN")
+                .requestMatchers(HttpMethod.PUT, "/api/interventi/*/sposta").hasAnyRole("TECNICO", "ADMIN")
+                .requestMatchers("/api/interventi/**").denyAll()
                 .requestMatchers(HttpMethod.PUT, "/api/tickets/*").hasAnyRole("STUDENTE", "DOCENTE")
                 // Chat ticket: segnalante o tecnico assegnato (verifica di appartenenza nel service)
                 .requestMatchers(HttpMethod.GET, "/api/tickets/*/chat", "/api/tickets/*/chat/non-letti")

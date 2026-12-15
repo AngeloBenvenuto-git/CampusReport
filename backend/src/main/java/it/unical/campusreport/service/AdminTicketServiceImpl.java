@@ -10,12 +10,14 @@ import it.unical.campusreport.entity.Zona;
 import it.unical.campusreport.entity.enums.Categoria;
 import it.unical.campusreport.entity.enums.Priorita;
 import it.unical.campusreport.entity.enums.Stato;
+import it.unical.campusreport.exception.InvalidStatoTransitionException;
 import it.unical.campusreport.exception.TecnicoNonAttivoException;
 import it.unical.campusreport.exception.TecnicoNotFoundException;
 import it.unical.campusreport.exception.TicketNotFoundException;
 import it.unical.campusreport.exception.ZonaNotFoundException;
 import it.unical.campusreport.repository.AllegatoRepository;
 import it.unical.campusreport.repository.CambioStatoRepository;
+import it.unical.campusreport.repository.InterventoRepository;
 import it.unical.campusreport.repository.MessaggioRepository;
 import it.unical.campusreport.repository.TecnicoRepository;
 import it.unical.campusreport.repository.TicketRepository;
@@ -71,6 +73,8 @@ public class AdminTicketServiceImpl implements AdminTicketService {
     private final MessaggioRepository messaggioRepository;
     private final AllegatoRepository allegatoRepository;
     private final EmailService emailService;
+    private final InterventoRepository interventoRepository;
+    private final InterventoMapper interventoMapper;
 
     public AdminTicketServiceImpl(TicketRepository ticketRepository,
                                   TecnicoRepository tecnicoRepository,
@@ -78,7 +82,9 @@ public class AdminTicketServiceImpl implements AdminTicketService {
                                   ZonaRepository zonaRepository,
                                   MessaggioRepository messaggioRepository,
                                   AllegatoRepository allegatoRepository,
-                                  EmailService emailService) {
+                                  EmailService emailService,
+                                  InterventoRepository interventoRepository,
+                                  InterventoMapper interventoMapper) {
         this.ticketRepository = ticketRepository;
         this.tecnicoRepository = tecnicoRepository;
         this.cambioStatoRepository = cambioStatoRepository;
@@ -86,6 +92,8 @@ public class AdminTicketServiceImpl implements AdminTicketService {
         this.messaggioRepository = messaggioRepository;
         this.allegatoRepository = allegatoRepository;
         this.emailService = emailService;
+        this.interventoRepository = interventoRepository;
+        this.interventoMapper = interventoMapper;
     }
 
     /**
@@ -125,6 +133,17 @@ public class AdminTicketServiceImpl implements AdminTicketService {
         }
 
         Stato statoPrecedente = ticket.getStato();
+        if (statoPrecedente != Stato.IN_ATTESA && statoPrecedente != Stato.ASSEGNATA
+                && statoPrecedente != Stato.IN_LAVORAZIONE) {
+            throw new InvalidStatoTransitionException(
+                    "L'assegnazione manuale è consentita solo per segnalazioni IN_ATTESA, ASSEGNATA o IN_LAVORAZIONE, non "
+                            + statoPrecedente);
+        }
+
+        // Il nuovo tecnico dovrà ripianificare: l'intervento del precedente non vale più
+        // e il ticket torna ASSEGNATA in attesa della nuova presa in carico.
+        interventoRepository.deleteByTicketId(ticket.getId());
+
         ticket.setTecnico(tecnico);
         ticket.setStato(Stato.ASSEGNATA);
         ticket = ticketRepository.save(ticket);
@@ -204,7 +223,7 @@ public class AdminTicketServiceImpl implements AdminTicketService {
     /**
      * {@inheritDoc}
      *
-     * <p>L'eliminazione segue l'ordine imposto dalle FK: messaggi, storico
+     * <p>L'eliminazione segue l'ordine imposto dalle FK: messaggi, intervento, storico
      * cambi di stato, allegati (prima i file su filesystem, poi le righe) e
      * infine il ticket. Le email vengono inviate dopo l'eliminazione; eventuali
      * errori di invio sono gestiti dall'{@link EmailService} senza bloccare l'operazione.
@@ -222,6 +241,7 @@ public class AdminTicketServiceImpl implements AdminTicketService {
         User tecnico = ticket.getTecnico();
 
         messaggioRepository.deleteByTicket(ticket);
+        interventoRepository.deleteByTicketId(ticket.getId());
         cambioStatoRepository.deleteAll(cambioStatoRepository.findByTicketOrderByTimestampAsc(ticket));
 
         List<Allegato> allegati = allegatoRepository.findByTicket(ticket);
@@ -380,6 +400,8 @@ public class AdminTicketServiceImpl implements AdminTicketService {
                 .createdAt(ticket.getCreatedAt())
                 .updatedAt(ticket.getUpdatedAt())
                 .storico(storico.stream().map(this::toCambioStatoResponse).collect(Collectors.toList()))
+                .intervento(interventoRepository.findByTicketId(ticket.getId())
+                        .map(interventoMapper::toResponse).orElse(null))
                 .build();
     }
 

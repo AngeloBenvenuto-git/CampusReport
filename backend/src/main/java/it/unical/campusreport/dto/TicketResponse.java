@@ -32,4 +32,6 @@ public class TicketResponse {
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
     private List<CambioStatoResponse> storico;
+    /** Intervento pianificato nel calendario, null se il ticket non ne ha uno. */
+    private InterventoResponse intervento;
 }

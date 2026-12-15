@@ -3,9 +3,12 @@ package it.unical.campusreport.exception;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
@@ -164,6 +167,92 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(ConfigPesiInvalidiException.class)
     public ResponseEntity<Map<String, Object>> handleConfigPesiInvalidi(ConfigPesiInvalidiException ex) {
         return buildErrorResponse(HttpStatus.BAD_REQUEST, "Pesi non validi", ex.getMessage());
+    }
+
+    // ─── Calendario interventi ──────────────────────────────────────────────────
+
+    /**
+     * Gestisce un intervento pianificato o spostato con inizio già trascorso.
+     */
+    @ExceptionHandler(InterventoNelPassatoException.class)
+    public ResponseEntity<Map<String, Object>> handleInterventoNelPassato(InterventoNelPassatoException ex) {
+        return buildErrorResponse(HttpStatus.BAD_REQUEST, "Intervento nel passato", ex.getMessage());
+    }
+
+    /**
+     * Gestisce un intervento che si sovrappone a un altro dello stesso tecnico.
+     */
+    @ExceptionHandler(InterventoSovrappostoException.class)
+    public ResponseEntity<Map<String, Object>> handleInterventoSovrapposto(InterventoSovrappostoException ex) {
+        return buildErrorResponse(HttpStatus.CONFLICT, "Intervento sovrapposto", ex.getMessage());
+    }
+
+    /**
+     * Gestisce il superamento del massimo di ore settimanali del tecnico.
+     */
+    @ExceptionHandler(OreSettimanaliSuperateException.class)
+    public ResponseEntity<Map<String, Object>> handleOreSettimanaliSuperate(OreSettimanaliSuperateException ex) {
+        return buildErrorResponse(HttpStatus.CONFLICT, "Ore settimanali superate", ex.getMessage());
+    }
+
+    /**
+     * Gestisce un orario di intervento non valido.
+     */
+    @ExceptionHandler(OrarioNonValidoException.class)
+    public ResponseEntity<Map<String, Object>> handleOrarioNonValido(OrarioNonValidoException ex) {
+        return buildErrorResponse(HttpStatus.BAD_REQUEST, "Orario non valido", ex.getMessage());
+    }
+
+    /**
+     * Gestisce un intervento non modificabile per lo stato del ticket.
+     */
+    @ExceptionHandler(InterventoNonModificabileException.class)
+    public ResponseEntity<Map<String, Object>> handleInterventoNonModificabile(InterventoNonModificabileException ex) {
+        return buildErrorResponse(HttpStatus.CONFLICT, "Intervento non modificabile", ex.getMessage());
+    }
+
+    /**
+     * Gestisce la ricerca di un intervento inesistente.
+     */
+    @ExceptionHandler(InterventoNotFoundException.class)
+    public ResponseEntity<Map<String, Object>> handleInterventoNotFound(InterventoNotFoundException ex) {
+        return buildErrorResponse(HttpStatus.NOT_FOUND, "Intervento non trovato", ex.getMessage());
+    }
+
+    /**
+     * Gestisce parametri non validi di una ricerca nel calendario.
+     */
+    @ExceptionHandler(RichiestaCalendarioNonValidaException.class)
+    public ResponseEntity<Map<String, Object>> handleRichiestaCalendarioNonValida(
+            RichiestaCalendarioNonValidaException ex) {
+        return buildErrorResponse(HttpStatus.BAD_REQUEST, "Richiesta non valida", ex.getMessage());
+    }
+
+    /**
+     * Gestisce un parametro di query o di path con formato errato (es. data non in formato yyyy-MM-dd).
+     */
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<Map<String, Object>> handleTypeMismatch(MethodArgumentTypeMismatchException ex) {
+        return buildErrorResponse(HttpStatus.BAD_REQUEST, "Parametro non valido",
+                "Valore non valido per il parametro '" + ex.getName() + "'");
+    }
+
+    /**
+     * Gestisce un parametro di query obbligatorio mancante.
+     */
+    @ExceptionHandler(MissingServletRequestParameterException.class)
+    public ResponseEntity<Map<String, Object>> handleMissingParameter(MissingServletRequestParameterException ex) {
+        return buildErrorResponse(HttpStatus.BAD_REQUEST, "Parametro mancante",
+                "Il parametro '" + ex.getParameterName() + "' è obbligatorio");
+    }
+
+    /**
+     * Gestisce un corpo JSON non leggibile (es. data "yyyy-MM-dd" od ora "HH:mm" in formato errato).
+     */
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<Map<String, Object>> handleMessageNotReadable(HttpMessageNotReadableException ex) {
+        return buildErrorResponse(HttpStatus.BAD_REQUEST, "Richiesta non leggibile",
+                "Il corpo della richiesta non è valido: controlla i formati di data (yyyy-MM-dd) e ora (HH:mm)");
     }
 
     /**

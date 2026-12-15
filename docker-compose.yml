@@ -48,6 +48,7 @@ services:
       - "8080:8080"
     environment:
       SPRING_PROFILES_ACTIVE: prod
+      TZ: Europe/Rome
       DB_URL: jdbc:postgresql://postgres:5432/campusreport_db
       DB_USERNAME: campusreport
       DB_PASSWORD: campusreport

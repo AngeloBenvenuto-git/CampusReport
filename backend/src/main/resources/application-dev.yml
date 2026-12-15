@@ -12,6 +12,9 @@ spring:
       hibernate:
         format_sql: true
         dialect: org.hibernate.dialect.PostgreSQLDialect
+  jackson:
+    serialization:
+      write-dates-as-timestamps: false
   mail:
     host: localhost
     port: 1025
@@ -49,6 +52,10 @@ app:
     beta: 0.3
     gamma: 0.1
     delta: 0.1
+  calendario:
+    ora-apertura: "08:00"
+    ora-chiusura: "20:00"
+    granularita-minuti: 15
 
 logging:
   level:

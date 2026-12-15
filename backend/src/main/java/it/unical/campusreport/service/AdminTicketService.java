@@ -26,7 +26,9 @@ public interface AdminTicketService {
 
     /**
      * Assegna manualmente un ticket a un tecnico specifico, sovrascrivendo
-     * l'eventuale assegnazione automatica precedente.
+     * l'eventuale assegnazione automatica precedente. Consentita solo per ticket
+     * IN_ATTESA, ASSEGNATA o IN_LAVORAZIONE: l'eventuale intervento pianificato
+     * viene eliminato e il ticket torna ASSEGNATA.
      *
      * @param ticketId identificativo del ticket
      * @param request  identificativo del tecnico da assegnare
@@ -35,6 +37,7 @@ public interface AdminTicketService {
      * @throws it.unical.campusreport.exception.TicketNotFoundException  se il ticket non esiste
      * @throws it.unical.campusreport.exception.TecnicoNotFoundException se il tecnico non esiste
      * @throws it.unical.campusreport.exception.TecnicoNonAttivoException se il tecnico non è attivo
+     * @throws it.unical.campusreport.exception.InvalidStatoTransitionException se lo stato non consente l'assegnazione
      */
     TicketResponse assegnaManualmente(UUID ticketId, AssegnazioneManualRequest request, User admin);
 
@@ -62,7 +65,7 @@ public interface AdminTicketService {
     TicketResponse modificaTicket(UUID id, AdminModificaTicketRequest request, User admin);
 
     /**
-     * Elimina definitivamente un ticket con chat, storico e allegati (file compresi)
+     * Elimina definitivamente un ticket con chat, intervento, storico e allegati (file compresi)
      * e avvisa via email il segnalante e l'eventuale tecnico assegnato.
      *
      * @param id identificativo del ticket

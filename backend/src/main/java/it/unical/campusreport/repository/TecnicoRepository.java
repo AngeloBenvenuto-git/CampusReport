@@ -10,6 +10,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 public interface TecnicoRepository extends JpaRepository<Tecnico, UUID> {
@@ -30,4 +31,15 @@ public interface TecnicoRepository extends JpaRepository<Tecnico, UUID> {
      * Usata dal pannello admin per le statistiche sui tecnici attivi.
      */
     List<Tecnico> findByRuoloAndAttivo(Ruolo ruolo, boolean attivo);
+
+    /**
+     * Carica un tecnico con lock pessimistico WRITE: serializza le pianificazioni
+     * concorrenti nel calendario dello stesso tecnico fino al commit.
+     *
+     * @param id id del tecnico
+     * @return il tecnico bloccato
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT t FROM Tecnico t WHERE t.id = :id")
+    Optional<Tecnico> findByIdForUpdate(@Param("id") UUID id);
 }

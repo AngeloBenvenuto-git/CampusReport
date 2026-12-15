@@ -18,6 +18,8 @@ import it.unical.campusreport.exception.UnauthorizedTicketAccessException;
 import it.unical.campusreport.exception.ZonaNotFoundException;
 import it.unical.campusreport.repository.AllegatoRepository;
 import it.unical.campusreport.repository.CambioStatoRepository;
+import it.unical.campusreport.repository.InterventoRepository;
+import it.unical.campusreport.repository.MessaggioRepository;
 import it.unical.campusreport.repository.TicketRepository;
 import it.unical.campusreport.repository.ZonaRepository;
 import lombok.extern.slf4j.Slf4j;
@@ -44,6 +46,10 @@ public class TicketServiceImpl implements TicketService {
     private final NlpClient nlpClient;
     private final AssegnazioneService assegnazioneService;
     private final EmailService emailService;
+    private final MessaggioRepository messaggioRepository;
+    private final InterventoRepository interventoRepository;
+    private final InterventoService interventoService;
+    private final InterventoMapper interventoMapper;
 
     public TicketServiceImpl(TicketRepository ticketRepository,
                              ZonaRepository zonaRepository,
@@ -51,7 +57,11 @@ public class TicketServiceImpl implements TicketService {
                              AllegatoRepository allegatoRepository,
                              NlpClient nlpClient,
                              AssegnazioneService assegnazioneService,
-                             EmailService emailService) {
+                             EmailService emailService,
+                             MessaggioRepository messaggioRepository,
+                             InterventoRepository interventoRepository,
+                             InterventoService interventoService,
+                             InterventoMapper interventoMapper) {
         this.ticketRepository = ticketRepository;
         this.zonaRepository = zonaRepository;
         this.cambioStatoRepository = cambioStatoRepository;
@@ -59,6 +69,10 @@ public class TicketServiceImpl implements TicketService {
         this.nlpClient = nlpClient;
         this.assegnazioneService = assegnazioneService;
         this.emailService = emailService;
+        this.messaggioRepository = messaggioRepository;
+        this.interventoRepository = interventoRepository;
+        this.interventoService = interventoService;
+        this.interventoMapper = interventoMapper;
     }
 
     /**
@@ -159,11 +173,11 @@ public class TicketServiceImpl implements TicketService {
 
         Ruolo ruolo = utente.getRuolo();
         if (ruolo == Ruolo.STUDENTE || ruolo == Ruolo.DOCENTE) {
-            if (!utente.equals(ticket.getSegnalante())) {
+            if (!stessoUtente(utente, ticket.getSegnalante())) {
                 throw new UnauthorizedTicketAccessException("Accesso non autorizzato al ticket " + id);
             }
         } else if (ruolo == Ruolo.TECNICO) {
-            if (!utente.equals(ticket.getTecnico())) {
+            if (!stessoUtente(utente, ticket.getTecnico())) {
                 throw new UnauthorizedTicketAccessException("Il ticket " + id + " non è assegnato a questo tecnico");
             }
         }
@@ -199,7 +213,7 @@ public class TicketServiceImpl implements TicketService {
         Ticket ticket = ticketRepository.findById(id)
                 .orElseThrow(() -> new TicketNotFoundException("Ticket non trovato con id: " + id));
 
-        if (!tecnico.equals(ticket.getTecnico())) {
+        if (!stessoUtente(tecnico, ticket.getTecnico())) {
             throw new UnauthorizedTicketAccessException("Il ticket " + id + " non è assegnato a questo tecnico");
         }
 
@@ -222,10 +236,8 @@ public class TicketServiceImpl implements TicketService {
 
         log.info("Ticket {} aggiornato a stato {}", id, statoNuovo);
 
-        // ASSEGNATA è già notificata da AssegnazioneServiceImpl
-        if (statoNuovo == Stato.IN_LAVORAZIONE || statoNuovo == Stato.COMPLETATA) {
-            emailService.notificaUtenteStatoCambiato(ticket, statoNuovo);
-        }
+        // Da qui si arriva solo a COMPLETATA: IN_LAVORAZIONE passa dalla presa in carico
+        emailService.notificaUtenteStatoCambiato(ticket, statoNuovo);
 
         List<CambioStato> storico = cambioStatoRepository.findByTicketOrderByTimestampAsc(ticket);
         return toTicketResponse(ticket, storico);
@@ -242,11 +254,18 @@ public class TicketServiceImpl implements TicketService {
         Ticket ticket = ticketRepository.findById(id)
                 .orElseThrow(() -> new TicketNotFoundException("Ticket non trovato con id: " + id));
 
-        if (!tecnico.equals(ticket.getTecnico())) {
+        if (!stessoUtente(tecnico, ticket.getTecnico())) {
             throw new UnauthorizedTicketAccessException("Il ticket " + id + " non è assegnato a questo tecnico");
         }
 
         Stato statoPrecedente = ticket.getStato();
+        if (statoPrecedente != Stato.ASSEGNATA && statoPrecedente != Stato.IN_LAVORAZIONE) {
+            throw new InvalidStatoTransitionException(
+                    "Si può rifiutare solo una segnalazione ASSEGNATA o IN_LAVORAZIONE, non " + statoPrecedente);
+        }
+
+        // L'eventuale intervento pianificato non ha più senso dopo il rifiuto
+        interventoRepository.deleteByTicketId(ticket.getId());
 
         if (request.getTipoRifiuto() == TipoRifiuto.ELIMINA) {
             return rifiutaEliminaTicket(ticket, statoPrecedente, request, tecnico);
@@ -282,7 +301,8 @@ public class TicketServiceImpl implements TicketService {
 
     /**
      * CASO 3 — rifiuto definitivo: notifica il segnalante ed elimina la segnalazione
-     * (allegati su filesystem, storico cambio-stato e ticket) dal sistema.
+     * (messaggi di chat, allegati su filesystem, storico cambio-stato e ticket) dal sistema.
+     * L'intervento è già stato eliminato da {@link #rifiutaTicket}.
      */
     private TicketResponse rifiutaEliminaTicket(Ticket ticket, Stato statoPrecedente,
                                                 RifiutoRequest request, User tecnico) {
@@ -299,6 +319,7 @@ public class TicketServiceImpl implements TicketService {
 
         emailService.notificaRifiutoDefinitivo(ticket, request.getMotivazione());
 
+        messaggioRepository.deleteByTicket(ticket);
         eliminaAllegatiDaFilesystem(ticket);
         allegatoRepository.deleteAll(allegatoRepository.findByTicket(ticket));
         cambioStatoRepository.deleteAll(cambioStatoRepository.findByTicketOrderByTimestampAsc(ticket));
@@ -391,11 +412,81 @@ public class TicketServiceImpl implements TicketService {
         return toTicketResponse(ticket, storico);
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Tutto avviene in un'unica transazione: se la pianificazione dell'intervento
+     * fallisce (orario, sovrapposizione, ore settimanali) il ticket resta ASSEGNATA
+     * e non viene salvato nulla. Il segnalante riceve solo l'email di intervento
+     * programmato, inviata da {@link InterventoService#pianifica} dopo il commit.
+     */
+    @Override
+    @Transactional
+    public TicketResponse prendiInCarico(UUID id, PianificaInterventoRequest request, User tecnico) {
+        log.info("Tecnico {} prende in carico il ticket {}", tecnico.getEmail(), id);
+
+        Ticket ticket = ticketRepository.findById(id)
+                .orElseThrow(() -> new TicketNotFoundException("Ticket non trovato con id: " + id));
+
+        if (!stessoUtente(tecnico, ticket.getTecnico())) {
+            throw new UnauthorizedTicketAccessException("Il ticket " + id + " non è assegnato a questo tecnico");
+        }
+        if (ticket.getStato() != Stato.ASSEGNATA) {
+            throw new InvalidStatoTransitionException(
+                    "Si può prendere in carico solo una segnalazione ASSEGNATA, non " + ticket.getStato());
+        }
+
+        interventoService.pianifica(id, request, tecnico);
+
+        ticket.setStato(Stato.IN_LAVORAZIONE);
+        ticket = ticketRepository.save(ticket);
+
+        cambioStatoRepository.save(CambioStato.builder()
+                .ticket(ticket)
+                .statoPrecedente(Stato.ASSEGNATA)
+                .statoNuovo(Stato.IN_LAVORAZIONE)
+                .utente(tecnico)
+                .build());
+
+        log.info("Ticket {} preso in carico da {}", id, tecnico.getEmail());
+
+        List<CambioStato> storico = cambioStatoRepository.findByTicketOrderByTimestampAsc(ticket);
+        return toTicketResponse(ticket, storico);
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    @Override
+    @Transactional
+    public TicketResponse pianificaIntervento(UUID id, PianificaInterventoRequest request, User tecnico) {
+        log.info("Tecnico {} pianifica l'intervento del ticket {}", tecnico.getEmail(), id);
+
+        Ticket ticket = ticketRepository.findById(id)
+                .orElseThrow(() -> new TicketNotFoundException("Ticket non trovato con id: " + id));
+
+        if (!stessoUtente(tecnico, ticket.getTecnico())) {
+            throw new UnauthorizedTicketAccessException("Il ticket " + id + " non è assegnato a questo tecnico");
+        }
+        if (ticket.getStato() != Stato.IN_LAVORAZIONE) {
+            throw new InvalidStatoTransitionException(
+                    "L'intervento si pianifica qui solo per segnalazioni IN_LAVORAZIONE: "
+                            + "per una segnalazione ASSEGNATA usa la presa in carico");
+        }
+
+        interventoService.pianifica(id, request, tecnico);
+
+        List<CambioStato> storico = cambioStatoRepository.findByTicketOrderByTimestampAsc(ticket);
+        return toTicketResponse(ticket, storico);
+    }
+
     // ─── Mapping helpers ────────────────────────────────────────────────────────
 
     private void validaTransizione(Stato corrente, Stato nuovo) {
-        boolean valida = (corrente == Stato.ASSEGNATA && nuovo == Stato.IN_LAVORAZIONE)
-                || (corrente == Stato.IN_LAVORAZIONE && nuovo == Stato.COMPLETATA);
+        if (corrente == Stato.ASSEGNATA && nuovo == Stato.IN_LAVORAZIONE) {
+            throw new InvalidStatoTransitionException("Usa la presa in carico con data e orario");
+        }
+        boolean valida = corrente == Stato.IN_LAVORAZIONE && nuovo == Stato.COMPLETATA;
         if (!valida) {
             throw new InvalidStatoTransitionException(
                     "Transizione non consentita: " + corrente + " → " + nuovo);
@@ -420,7 +511,14 @@ public class TicketServiceImpl implements TicketService {
                 .createdAt(ticket.getCreatedAt())
                 .updatedAt(ticket.getUpdatedAt())
                 .storico(storico.stream().map(this::toCambioStatoResponse).collect(Collectors.toList()))
+                .intervento(ticket.getId() != null
+                        ? interventoRepository.findByTicketId(ticket.getId()).map(interventoMapper::toResponse).orElse(null)
+                        : null)
                 .build();
+    }
+
+    private static boolean stessoUtente(User a, User b) {
+        return a != null && b != null && a.getId() != null && a.getId().equals(b.getId());
     }
 
     private CambioStatoResponse toCambioStatoResponse(CambioStato cs) {

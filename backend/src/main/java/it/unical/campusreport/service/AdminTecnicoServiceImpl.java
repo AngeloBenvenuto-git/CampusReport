@@ -5,6 +5,7 @@ import it.unical.campusreport.dto.CreaTecnicoRequest;
 import it.unical.campusreport.dto.ModificaTecnicoRequest;
 import it.unical.campusreport.dto.TecnicoAdminResponse;
 import it.unical.campusreport.entity.CambioStato;
+import it.unical.campusreport.entity.Intervento;
 import it.unical.campusreport.entity.PasswordResetToken;
 import it.unical.campusreport.entity.Tecnico;
 import it.unical.campusreport.entity.Ticket;
@@ -14,6 +15,7 @@ import it.unical.campusreport.exception.EmailAlreadyExistsException;
 import it.unical.campusreport.exception.TecnicoNonEliminabileException;
 import it.unical.campusreport.exception.TecnicoNotFoundException;
 import it.unical.campusreport.repository.CambioStatoRepository;
+import it.unical.campusreport.repository.InterventoRepository;
 import it.unical.campusreport.repository.MessaggioRepository;
 import it.unical.campusreport.repository.PasswordResetTokenRepository;
 import it.unical.campusreport.repository.TecnicoRepository;
@@ -24,8 +26,15 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
+import java.time.DayOfWeek;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.temporal.TemporalAdjusters;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -37,6 +46,7 @@ import java.util.stream.Collectors;
 public class AdminTecnicoServiceImpl implements AdminTecnicoService {
 
     private static final int SCADENZA_TOKEN_ORE = 48;
+    private static final DateTimeFormatter FORMATO_SETTIMANA = DateTimeFormatter.ofPattern("dd/MM");
 
     private final TecnicoRepository tecnicoRepository;
     private final UserRepository userRepository;
@@ -46,6 +56,8 @@ public class AdminTecnicoServiceImpl implements AdminTecnicoService {
     private final MessaggioRepository messaggioRepository;
     private final PasswordEncoder passwordEncoder;
     private final EmailService emailService;
+    private final InterventoRepository interventoRepository;
+    private final Clock clock;
 
     public AdminTecnicoServiceImpl(TecnicoRepository tecnicoRepository,
                                    UserRepository userRepository,
@@ -54,7 +66,9 @@ public class AdminTecnicoServiceImpl implements AdminTecnicoService {
                                    CambioStatoRepository cambioStatoRepository,
                                    MessaggioRepository messaggioRepository,
                                    PasswordEncoder passwordEncoder,
-                                   EmailService emailService) {
+                                   EmailService emailService,
+                                   InterventoRepository interventoRepository,
+                                   Clock clock) {
         this.tecnicoRepository = tecnicoRepository;
         this.userRepository = userRepository;
         this.ticketRepository = ticketRepository;
@@ -63,6 +77,8 @@ public class AdminTecnicoServiceImpl implements AdminTecnicoService {
         this.messaggioRepository = messaggioRepository;
         this.passwordEncoder = passwordEncoder;
         this.emailService = emailService;
+        this.interventoRepository = interventoRepository;
+        this.clock = clock;
     }
 
     /**
@@ -73,7 +89,7 @@ public class AdminTecnicoServiceImpl implements AdminTecnicoService {
     public List<TecnicoAdminResponse> getAllTecnici() {
         log.debug("Recupero elenco tecnici per il pannello admin");
         return tecnicoRepository.findAll().stream()
-                .map(t -> toTecnicoAdminResponse(t, caricoAttualeDi(t)))
+                .map(t -> toTecnicoAdminResponse(t, caricoAttualeDi(t), null))
                 .collect(Collectors.toList());
     }
 
@@ -102,6 +118,7 @@ public class AdminTecnicoServiceImpl implements AdminTecnicoService {
                 .specializzazioni(request.getSpecializzazioni())
                 .zona(request.getZona())
                 .caricoMassimo(request.getCaricoMassimo())
+                .maxOreSettimanali(request.getMaxOreSettimanali())
                 .build();
         tecnico = tecnicoRepository.save(tecnico);
 
@@ -116,7 +133,7 @@ public class AdminTecnicoServiceImpl implements AdminTecnicoService {
         emailService.inviaInvitoTecnico(tecnico, token);
 
         log.info("Tecnico {} creato con successo, in attesa di attivazione", tecnico.getEmail());
-        return toTecnicoAdminResponse(tecnico, 0);
+        return toTecnicoAdminResponse(tecnico, 0, null);
     }
 
     /**
@@ -133,10 +150,20 @@ public class AdminTecnicoServiceImpl implements AdminTecnicoService {
         tecnico.setSpecializzazioni(request.getSpecializzazioni());
         tecnico.setZona(request.getZona());
         tecnico.setCaricoMassimo(request.getCaricoMassimo());
+        if (request.getMaxOreSettimanali() != null) {
+            tecnico.setMaxOreSettimanali(request.getMaxOreSettimanali());
+        }
         tecnico = tecnicoRepository.save(tecnico);
 
+        // Gli interventi già pianificati non si toccano: l'admin viene solo avvisato
+        String avviso = avvisoSettimaneInEccesso(tecnico);
+        if (avviso != null) {
+            log.warn("Tecnico {}: nuovo massimo {}h inferiore al pianificato — {}",
+                    tecnico.getEmail(), tecnico.getMaxOreSettimanali(), avviso);
+        }
+
         log.info("Tecnico {} modificato", tecnico.getEmail());
-        return toTecnicoAdminResponse(tecnico, caricoAttualeDi(tecnico));
+        return toTecnicoAdminResponse(tecnico, caricoAttualeDi(tecnico), avviso);
     }
 
     /**
@@ -153,13 +180,14 @@ public class AdminTecnicoServiceImpl implements AdminTecnicoService {
         tecnico.setAttivo(request.isAttivo());
         tecnico = tecnicoRepository.save(tecnico);
 
-        return toTecnicoAdminResponse(tecnico, caricoAttualeDi(tecnico));
+        return toTecnicoAdminResponse(tecnico, caricoAttualeDi(tecnico), null);
     }
 
     /**
      * {@inheritDoc}
      *
-     * <p>Prima di eliminare il tecnico lo stacca dallo storico per rispettare le FK:
+     * <p>Prima di eliminare il tecnico elimina i suoi interventi (tutti storici, visto che
+     * non può avere ticket in corso) e lo stacca dallo storico per rispettare le FK:
      * i ticket e i cambi di stato che lo referenziano restano con tecnico/utente null,
      * mentre messaggi di chat e token di attivazione vengono eliminati. La strategia
      * JOINED rimuove anche la riga in {@code users} e le specializzazioni in cascata.
@@ -195,6 +223,7 @@ public class AdminTecnicoServiceImpl implements AdminTecnicoService {
         }
         cambioStatoRepository.saveAll(cambiStato);
 
+        interventoRepository.deleteByTecnicoId(tecnico.getId());
         messaggioRepository.deleteByMittente(tecnico);
         passwordResetTokenRepository.deleteByUser(tecnico);
 
@@ -210,7 +239,43 @@ public class AdminTecnicoServiceImpl implements AdminTecnicoService {
         return (int) ticketRepository.countByTecnicoAndStatoIn(tecnico, List.of(Stato.ASSEGNATA, Stato.IN_LAVORAZIONE));
     }
 
-    private TecnicoAdminResponse toTecnicoAdminResponse(Tecnico tecnico, int caricoAttuale) {
+    /**
+     * Elenca le settimane, dalla corrente in avanti, in cui le ore già pianificate
+     * superano il massimo del tecnico. Restituisce null se non ce ne sono.
+     */
+    private String avvisoSettimaneInEccesso(Tecnico tecnico) {
+        LocalDate lunediCorrente = inizioSettimana(LocalDate.now(clock));
+        long massimoMinuti = tecnico.getMaxOreSettimanali() * 60L;
+
+        Map<LocalDate, Long> minutiPerSettimana = new TreeMap<>();
+        for (Intervento i : interventoRepository.findByTecnicoIdAndDataGreaterThanEqual(tecnico.getId(), lunediCorrente)) {
+            minutiPerSettimana.merge(inizioSettimana(i.getData()), i.durataMinuti(), Long::sum);
+        }
+
+        List<String> eccessi = minutiPerSettimana.entrySet().stream()
+                .filter(e -> e.getValue() > massimoMinuti)
+                .map(e -> "Settimana del " + e.getKey().format(FORMATO_SETTIMANA) + ": "
+                        + InterventoServiceImpl.formattaDurata(e.getValue()) + " pianificate, massimo "
+                        + tecnico.getMaxOreSettimanali() + "h")
+                .toList();
+        return eccessi.isEmpty() ? null : String.join("; ", eccessi);
+    }
+
+    private long minutiPianificatiSettimanaCorrente(Tecnico tecnico) {
+        if (tecnico.getId() == null) {
+            return 0;
+        }
+        LocalDate lunedi = inizioSettimana(LocalDate.now(clock));
+        return interventoRepository.findByTecnicoIdAndDataBetween(tecnico.getId(), lunedi, lunedi.plusDays(6)).stream()
+                .mapToLong(Intervento::durataMinuti)
+                .sum();
+    }
+
+    private static LocalDate inizioSettimana(LocalDate giorno) {
+        return giorno.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+    }
+
+    private TecnicoAdminResponse toTecnicoAdminResponse(Tecnico tecnico, int caricoAttuale, String avviso) {
         return TecnicoAdminResponse.builder()
                 .id(tecnico.getId())
                 .nome(tecnico.getNome())
@@ -221,6 +286,9 @@ public class AdminTecnicoServiceImpl implements AdminTecnicoService {
                 .caricoMassimo(tecnico.getCaricoMassimo())
                 .caricoAttuale(caricoAttuale)
                 .attivo(tecnico.isAttivo())
+                .maxOreSettimanali(tecnico.getMaxOreSettimanali())
+                .orePianificateSettimana(minutiPianificatiSettimanaCorrente(tecnico))
+                .avviso(avviso)
                 .build();
     }
 }

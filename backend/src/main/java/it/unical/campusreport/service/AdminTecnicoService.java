@@ -33,7 +33,10 @@ public interface AdminTecnicoService {
     TecnicoAdminResponse creaTecnico(CreaTecnicoRequest request);
 
     /**
-     * Modifica specializzazioni, zona e carico massimo di un tecnico esistente.
+     * Modifica specializzazioni, zona, carico massimo e ore settimanali massime di un tecnico.
+     * Se il nuovo massimo di ore è inferiore a quanto già pianificato in qualche settimana
+     * (dalla corrente in avanti) la modifica è comunque applicata, gli interventi restano
+     * invariati e il campo {@code avviso} della risposta elenca le settimane in eccesso.
      *
      * @param id      identificativo del tecnico
      * @param request nuovi dati
@@ -53,7 +56,8 @@ public interface AdminTecnicoService {
     TecnicoAdminResponse cambiaStato(UUID id, CambioStatoTecnicoRequest request);
 
     /**
-     * Elimina definitivamente un tecnico disattivato e senza segnalazioni in corso.
+     * Elimina definitivamente un tecnico disattivato e senza segnalazioni in corso,
+     * insieme ai suoi interventi storici nel calendario.
      * I ticket storici e i cambi di stato restano nel sistema con tecnico/utente null;
      * i messaggi di chat inviati dal tecnico e i suoi token di attivazione vengono eliminati.
      *

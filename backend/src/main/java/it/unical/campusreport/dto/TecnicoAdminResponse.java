@@ -22,4 +22,12 @@ public class TecnicoAdminResponse {
     private int caricoMassimo;
     private int caricoAttuale;
     private boolean attivo;
+    private int maxOreSettimanali;
+    /** Minuti già pianificati nella settimana corrente (lunedì-domenica). */
+    private long orePianificateSettimana;
+    /**
+     * Avviso valorizzato solo dopo una modifica che abbassa il massimo sotto le ore già
+     * pianificate in qualche settimana futura; null altrimenti.
+     */
+    private String avviso;
 }

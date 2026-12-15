@@ -8,6 +8,7 @@ import it.unical.campusreport.service.AdminConfigService;
 import it.unical.campusreport.service.AdminStatisticheService;
 import it.unical.campusreport.service.AdminTecnicoService;
 import it.unical.campusreport.service.AdminTicketService;
+import it.unical.campusreport.service.InterventoService;
 import jakarta.validation.Valid;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpHeaders;
@@ -37,17 +38,20 @@ public class AdminController {
     private final AdminStatisticheService adminStatisticheService;
     private final AdminTecnicoService adminTecnicoService;
     private final AdminConfigService adminConfigService;
+    private final InterventoService interventoService;
     private final UserRepository userRepository;
 
     public AdminController(AdminTicketService adminTicketService,
                            AdminStatisticheService adminStatisticheService,
                            AdminTecnicoService adminTecnicoService,
                            AdminConfigService adminConfigService,
+                           InterventoService interventoService,
                            UserRepository userRepository) {
         this.adminTicketService = adminTicketService;
         this.adminStatisticheService = adminStatisticheService;
         this.adminTecnicoService = adminTecnicoService;
         this.adminConfigService = adminConfigService;
+        this.interventoService = interventoService;
         this.userRepository = userRepository;
     }
 
@@ -123,6 +127,21 @@ public class AdminController {
                 .body(excel);
     }
 
+    // ─── Calendario interventi ──────────────────────────────────────────────────
+
+    /**
+     * Interventi di tutti i tecnici (o del solo {@code tecnicoId}) nell'intervallo [da, a],
+     * massimo 42 giorni, con filtri opzionali su categoria, urgenza, zona e stato.
+     *
+     * @param filtri da, a (obbligatori), categoria, urgenza, zonaId, stato, tecnicoId
+     * @return gli interventi ordinati per data e ora
+     */
+    @GetMapping("/interventi")
+    public ResponseEntity<List<InterventoResponse>> getInterventi(@ModelAttribute InterventoFilter filtri) {
+        log.debug("Admin: interventi dal {} al {} (tecnico {})", filtri.getDa(), filtri.getA(), filtri.getTecnicoId());
+        return ResponseEntity.ok(interventoService.cercaInterventi(filtri, getCurrentUser()));
+    }
+
     // ─── Statistiche ────────────────────────────────────────────────────────────
 
     /**
@@ -163,11 +182,11 @@ public class AdminController {
     }
 
     /**
-     * Modifica specializzazioni, zona e carico massimo di un tecnico esistente.
+     * Modifica specializzazioni, zona, carico massimo e ore settimanali massime di un tecnico.
      *
      * @param id      identificativo del tecnico
      * @param request nuovi dati
-     * @return tecnico aggiornato
+     * @return tecnico aggiornato, con l'eventuale avviso sulle settimane oltre il nuovo massimo
      */
     @PutMapping("/tecnici/{id}")
     public ResponseEntity<TecnicoAdminResponse> modificaTecnico(@PathVariable UUID id,
