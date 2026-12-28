@@ -1,4 +1,5 @@
 import { Ruolo } from './auth.models';
+import { InterventoResponse } from './intervento.models';
 
 export enum Categoria {
   ELETTRICO = 'ELETTRICO',
@@ -70,6 +71,8 @@ export interface TicketResponse {
   createdAt: string;
   updatedAt: string;
   storico: CambioStatoResponse[];
+  /** Intervento pianificato nel calendario; null se il ticket non ne ha uno. */
+  intervento?: InterventoResponse | null;
 }
 
 export interface TicketRequest {

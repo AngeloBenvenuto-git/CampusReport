@@ -2,13 +2,20 @@ import { CommonModule } from '@angular/common';
 import { HttpErrorResponse } from '@angular/common/http';
 import { Component, OnDestroy, OnInit } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
 import { AuthService } from '../../core/services/auth.service';
+import { InterventoService } from '../../core/services/intervento.service';
 import { TicketService, URGENZA_DEFAULT } from '../../core/services/ticket.service';
 import { ChatComponent } from '../../shared/components/chat/chat.component';
+import {
+  ModalitaPianifica,
+  PianificaModalComponent,
+} from '../../shared/components/pianifica-modal/pianifica-modal.component';
+import { InterventoResponse, RiepilogoOreResponse } from '../../shared/models/intervento.models';
 import { Priorita, Stato, TicketResponse, TipoRifiuto } from '../../shared/models/ticket.models';
+import { coloreBarraOre } from '../../shared/utils/calendario.constants';
+import { formattaDurata, formattaGiornoBreve } from '../../shared/utils/date-time.util';
 import { dataRelativa, STATO_BADGE_CLASS, STATO_LABEL } from '../../shared/utils/ticket-display.util';
-
-const CARICO_MASSIMO = 10;
 
 /** Intervallo di polling dei messaggi non letti (ms). */
 const POLLING_INTERVAL_MS = 10000;
@@ -16,13 +23,14 @@ const POLLING_INTERVAL_MS = 10000;
 @Component({
   selector: 'app-dashboard',
   standalone: true,
-  imports: [CommonModule, FormsModule, ChatComponent],
+  imports: [CommonModule, FormsModule, RouterLink, ChatComponent, PianificaModalComponent],
   templateUrl: './dashboard.component.html',
 })
 export class DashboardComponent implements OnInit, OnDestroy {
   readonly oggi = new Date();
-  readonly caricoMassimo = CARICO_MASSIMO;
   readonly dataRelativa = dataRelativa;
+  readonly formattaDurata = formattaDurata;
+  readonly formattaGiornoBreve = formattaGiornoBreve;
 
   caricamento = true;
   errore: string | null = null;
@@ -39,6 +47,13 @@ export class DashboardComponent implements OnInit, OnDestroy {
 
   readonly TipoRifiuto = TipoRifiuto;
 
+  /** Ore pianificate nella settimana corrente; null finché non è caricato o se fallisce. */
+  riepilogoOre: RiepilogoOreResponse | null = null;
+
+  /** Ticket per cui è aperta la modale di pianificazione, con la modalità. */
+  ticketDaPianificare: TicketResponse | null = null;
+  modalitaPianifica: ModalitaPianifica = 'PRENDI_IN_CARICO';
+
   /** Id del ticket con la chat espansa, null se nessuna chat è aperta. */
   chatAperta: string | null = null;
   nonLettiPerTicket: Record<string, number> = {};
@@ -46,6 +61,7 @@ export class DashboardComponent implements OnInit, OnDestroy {
 
   constructor(
     private ticketService: TicketService,
+    private interventoService: InterventoService,
     private authService: AuthService,
   ) {}
 
@@ -61,6 +77,8 @@ export class DashboardComponent implements OnInit, OnDestroy {
         this.errore = 'Impossibile caricare le segnalazioni assegnate.';
       },
     });
+
+    this.caricaRiepilogoOre();
 
     this.pollingInterval = setInterval(() => this.aggiornaNonLetti(), POLLING_INTERVAL_MS);
   }
@@ -120,8 +138,14 @@ export class DashboardComponent implements OnInit, OnDestroy {
     return this.ticketAttivi.length;
   }
 
-  get percentualeCarico(): number {
-    return Math.min(100, (this.totaleAttive / CARICO_MASSIMO) * 100);
+  /** Percentuale delle ore settimanali già pianificate (0-100). */
+  get percentualeOre(): number {
+    if (!this.riepilogoOre || this.riepilogoOre.oreMassimeMinuti <= 0) return 0;
+    return Math.min(100, (this.riepilogoOre.oreUsateMinuti / this.riepilogoOre.oreMassimeMinuti) * 100);
+  }
+
+  get coloreOre(): string {
+    return coloreBarraOre(this.percentualeOre);
   }
 
   // ─── Display helpers ────────────────────────────────────────────────────
@@ -136,14 +160,37 @@ export class DashboardComponent implements OnInit, OnDestroy {
 
   // ─── Azioni ─────────────────────────────────────────────────────────────
 
+  /** Apre la modale per prendere in carico il ticket pianificandone l'intervento. */
   prendiInCarico(ticket: TicketResponse): void {
-    this.loading[ticket.id] = true;
-    this.ticketService.aggiornaStato(ticket.id, { statoNuovo: 'IN_LAVORAZIONE', nota: null }).subscribe({
-      next: (updated) => this.aggiornaTicketLocale(updated),
-      error: () => {
-        this.loading[ticket.id] = false;
-        this.errore = 'Impossibile prendere in carico la segnalazione. Riprova più tardi.';
-      },
+    this.apriPianifica(ticket, 'PRENDI_IN_CARICO');
+  }
+
+  /** Apre la modale per pianificare l'intervento di un ticket IN_LAVORAZIONE che non ne ha uno. */
+  pianifica(ticket: TicketResponse): void {
+    this.apriPianifica(ticket, 'PIANIFICA');
+  }
+
+  /** Alla conferma della modale sostituisce il ticket con quello restituito dal backend. */
+  onPianificato(risposta: TicketResponse | InterventoResponse): void {
+    this.aggiornaTicketLocale(risposta as TicketResponse);
+    this.chiudiPianifica();
+    this.caricaRiepilogoOre();
+  }
+
+  chiudiPianifica(): void {
+    this.ticketDaPianificare = null;
+  }
+
+  private apriPianifica(ticket: TicketResponse, modalita: ModalitaPianifica): void {
+    this.errore = null;
+    this.modalitaPianifica = modalita;
+    this.ticketDaPianificare = ticket;
+  }
+
+  private caricaRiepilogoOre(): void {
+    this.interventoService.getRiepilogoOre().subscribe({
+      next: (r) => (this.riepilogoOre = r),
+      error: () => (this.riepilogoOre = null),
     });
   }
 

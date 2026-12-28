@@ -1,0 +1,156 @@
+<div class="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm" (click)="chiudi()">
+  <div
+    class="flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
+    (click)="$event.stopPropagation()"
+    role="dialog"
+    aria-modal="true"
+  >
+    <!-- Intestazione -->
+    <div class="border-b border-gray-100 px-6 py-4">
+      <h2 class="font-semibold text-gray-900">{{ testi.titolo }}</h2>
+      <p class="mt-0.5 text-sm text-gray-500">{{ testi.descrizione }}</p>
+      <div class="mt-2 flex items-center gap-2">
+        <span
+          class="h-2.5 w-2.5 flex-shrink-0 rounded-full"
+          [style.background]="CATEGORIA_COLORI[ticket.categoria].bordo"
+        ></span>
+        <span class="truncate text-sm font-medium text-gray-800">{{ ticket.titolo }}</span>
+        <span
+          class="flex-shrink-0 rounded-full px-2 py-0.5 text-xs font-medium"
+          [style.background]="CATEGORIA_COLORI[ticket.categoria].sfondo"
+          [style.color]="CATEGORIA_COLORI[ticket.categoria].testo"
+        >
+          {{ CATEGORIA_LABEL[ticket.categoria] }}
+        </span>
+      </div>
+    </div>
+
+    <div class="space-y-5 overflow-y-auto px-6 py-5">
+      <!-- Data e orari -->
+      <div class="grid grid-cols-2 gap-3">
+        <div class="col-span-2">
+          <label for="pm-data" class="mb-1 block text-xs font-medium uppercase tracking-wide text-gray-500">Data *</label>
+          <input
+            id="pm-data"
+            type="date"
+            [(ngModel)]="data"
+            (ngModelChange)="onDataCambiata()"
+            [min]="oggi"
+            class="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm focus:border-primary-500 focus:outline-none"
+          />
+          <p *ngIf="giornoLeggibile" class="mt-1 text-xs text-gray-400">{{ giornoLeggibile }}</p>
+        </div>
+        <div>
+          <label for="pm-inizio" class="mb-1 block text-xs font-medium uppercase tracking-wide text-gray-500">Ora inizio *</label>
+          <select
+            id="pm-inizio"
+            [(ngModel)]="oraInizio"
+            (ngModelChange)="onOraInizioCambiata()"
+            class="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm focus:border-primary-500 focus:outline-none"
+          >
+            <option *ngFor="let o of orariInizio" [value]="o">{{ o }}</option>
+          </select>
+        </div>
+        <div>
+          <label for="pm-fine" class="mb-1 block text-xs font-medium uppercase tracking-wide text-gray-500">Ora fine *</label>
+          <select
+            id="pm-fine"
+            [(ngModel)]="oraFine"
+            (ngModelChange)="onOraFineCambiata()"
+            class="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm focus:border-primary-500 focus:outline-none"
+          >
+            <option *ngFor="let o of orariFine" [value]="o">{{ o }}</option>
+          </select>
+        </div>
+        <p class="col-span-2 text-sm text-gray-600">
+          Durata: <span class="font-semibold text-gray-900">{{ durataMinuti > 0 ? formattaDurata(durataMinuti) : '—' }}</span>
+        </p>
+        <p *ngIf="inizioNelPassato" class="col-span-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-700">
+          L'orario di inizio è già passato: scegli un orario successivo.
+        </p>
+      </div>
+
+      <!-- Ore della settimana -->
+      <div class="rounded-xl border border-gray-100 bg-gray-50 px-4 py-3">
+        <div *ngIf="caricamentoRiepilogo && !riepilogo" class="space-y-2">
+          <div class="h-3 w-2/3 animate-pulse rounded bg-gray-200"></div>
+          <div class="h-2 animate-pulse rounded-full bg-gray-200"></div>
+        </div>
+        <p *ngIf="erroreRiepilogo" class="text-xs text-red-600">{{ erroreRiepilogo }}</p>
+        <ng-container *ngIf="riepilogo">
+          <p class="mb-2 text-xs text-gray-600">
+            Settimana del <span class="font-medium">{{ etichettaSettimana }}</span>:
+            <span class="font-semibold text-gray-900">{{ formattaDurata(minutiUsati) }} / {{ formattaDurata(minutiMassimi) }}</span>
+            usate, restano <span class="font-semibold text-gray-900">{{ formattaDurata(minutiRimanenti) }}</span>
+          </p>
+          <div class="flex h-2 overflow-hidden rounded-full bg-gray-200" [class.opacity-60]="caricamentoRiepilogo">
+            <div class="h-2 transition-all" [style.width.%]="percentualeUsata" [style.background]="coloreBarra"></div>
+            <div
+              class="h-2 transition-all"
+              [style.width.%]="percentualeProposta"
+              [style.background]="superaOreRimanenti ? '#FCA5A5' : '#93C5FD'"
+              title="Intervento in pianificazione"
+            ></div>
+          </div>
+          <p *ngIf="superaOreRimanenti" class="mt-2 rounded-lg bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+            Non ci stai: restano {{ formattaDurata(minutiRimanenti) }} questa settimana.
+          </p>
+        </ng-container>
+      </div>
+
+      <!-- Interventi del giorno -->
+      <div>
+        <p class="mb-2 text-xs font-medium uppercase tracking-wide text-gray-500">Già in programma quel giorno</p>
+        <div *ngIf="caricamentoGiorno" class="space-y-2">
+          <div class="h-8 animate-pulse rounded-lg bg-gray-100"></div>
+        </div>
+        <ng-container *ngIf="!caricamentoGiorno">
+          <p *ngIf="interventiGiorno.length === 0" class="text-sm text-gray-400">Nessun intervento: la giornata è libera.</p>
+          <ul *ngIf="interventiGiorno.length > 0" class="space-y-1.5">
+            <li
+              *ngFor="let i of interventiGiorno"
+              class="flex items-center gap-2 rounded-lg border px-3 py-2 text-sm"
+              [ngClass]="siSovrappone(i) ? 'border-red-200 bg-red-50' : 'border-gray-100'"
+              [class.opacity-50]="eOriginale(i)"
+            >
+              <span class="h-2 w-2 flex-shrink-0 rounded-full" [style.background]="CATEGORIA_COLORI[i.categoria].bordo"></span>
+              <span class="flex-shrink-0 font-medium tabular-nums text-gray-700">{{ i.oraInizio }}–{{ i.oraFine }}</span>
+              <span class="truncate text-gray-600">{{ i.ticketTitolo }}</span>
+              <span *ngIf="eOriginale(i)" class="ml-auto flex-shrink-0 text-xs text-gray-400">questo intervento</span>
+              <span *ngIf="siSovrappone(i)" class="ml-auto flex-shrink-0 text-xs font-medium text-red-600">si sovrappone</span>
+            </li>
+          </ul>
+        </ng-container>
+      </div>
+
+      <!-- Errore del backend -->
+      <div *ngIf="errore" class="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700" role="alert">
+        {{ errore }}
+      </div>
+    </div>
+
+    <div class="flex justify-end gap-3 border-t border-gray-100 bg-gray-50 px-6 py-4">
+      <button
+        type="button"
+        (click)="chiudi()"
+        [disabled]="invio"
+        class="rounded-lg border border-gray-200 px-4 py-2 text-sm text-gray-600 transition hover:bg-gray-100 disabled:opacity-50"
+      >
+        Annulla
+      </button>
+      <button
+        type="button"
+        (click)="conferma()"
+        [disabled]="confermaDisabilitata"
+        class="inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium text-white transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+        style="background: #1f4e79"
+      >
+        <svg *ngIf="invio" class="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none">
+          <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3" class="opacity-25" />
+          <path d="M22 12a10 10 0 0 0-10-10" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
+        </svg>
+        {{ invio ? 'Salvataggio...' : 'Conferma' }}
+      </button>
+    </div>
+  </div>
+</div>

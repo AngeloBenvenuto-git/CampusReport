@@ -33,6 +33,13 @@ export const routes: Routes = [
     data: { ruoli: ['TECNICO'] },
   },
   {
+    // Lazy loading: FullCalendar resta nel chunk del calendario, fuori dal bundle iniziale
+    path: 'calendario',
+    loadComponent: () => import('./features/calendario/calendario.component').then((m) => m.CalendarioComponent),
+    canActivate: [authGuard, roleGuard],
+    data: { ruoli: ['TECNICO'] },
+  },
+  {
     path: 'admin',
     canActivate: [authGuard, roleGuard],
     data: { ruoli: ['ADMIN'] },

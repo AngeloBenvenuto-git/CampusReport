@@ -1,0 +1,121 @@
+// Tema di FullCalendar per il calendario interventi (ViewEncapsulation.None, tutto
+// sotto .cr-calendario). Sta nel componente, quindi nel chunk lazy e non in styles.scss.
+// Budget angular.json: max 4 kB per componente.
+
+.cr-calendario .fc {
+  --fc-border-color: #eef2f6;
+  --fc-page-bg-color: #fff;
+  --fc-today-bg-color: rgba(31, 78, 121, 0.035);
+  --fc-now-indicator-color: #ef4444;
+  --fc-event-border-color: transparent;
+  font-family: Inter, sans-serif;
+  font-size: 0.8125rem;
+  color: #334155;
+
+  .fc-scrollgrid {
+    border: 0;
+  }
+  .fc-col-header-cell {
+    border-left: 0;
+    border-right: 0;
+    padding: 6px 0 8px;
+  }
+  .fc-col-header-cell-cushion {
+    padding: 0;
+    text-decoration: none;
+    color: inherit;
+  }
+  .fc-timegrid-slot {
+    height: 1.25rem;
+  }
+  .fc-timegrid-slot-minor {
+    border-top-style: dotted;
+  }
+  .fc-timegrid-slot-label-cushion {
+    font-size: 0.6875rem;
+    color: #94a3b8;
+    padding-right: 8px;
+  }
+  .fc-timegrid-col.fc-day-past,
+  .fc-col-header-cell.fc-day-past {
+    background: #f6f8fb;
+  }
+  .fc-timegrid-now-indicator-line {
+    border-width: 2px 0 0;
+  }
+}
+
+// Intestazione dei giorni
+.cr-giorno {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  &__nome {
+    font-size: 0.6875rem;
+    font-weight: 500;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: #94a3b8;
+  }
+  &__numero {
+    display: grid;
+    place-items: center;
+    width: 1.875rem;
+    height: 1.875rem;
+    border-radius: 9999px;
+    font-size: 0.9375rem;
+    font-weight: 600;
+    color: #0f172a;
+  }
+  &--oggi &__nome {
+    color: #1f4e79;
+  }
+  &--oggi &__numero {
+    background: #1f4e79;
+    color: #fff;
+  }
+}
+
+// Eventi
+.cr-calendario .fc .cr-evento {
+  border-width: 0 0 0 3px;
+  border-style: solid;
+  border-radius: 6px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+  cursor: pointer;
+  &:hover {
+    box-shadow: 0 4px 10px rgba(15, 23, 42, 0.12);
+  }
+  &--in-ritardo {
+    // !important: FullCalendar applica il colore della categoria come stile inline
+    border: 2px solid #ef4444 !important;
+  }
+  &--completato {
+    opacity: 0.55;
+    cursor: default;
+    .cr-ev__titolo {
+      text-decoration: line-through;
+    }
+  }
+}
+
+.cr-ev {
+  padding: 3px 6px;
+  overflow: hidden;
+  line-height: 1.25;
+  &__titolo {
+    font-weight: 600;
+    font-size: 0.75rem;
+  }
+  &__titolo,
+  &__meta {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  &__meta {
+    font-size: 0.6875rem;
+    opacity: 0.85;
+  }
+}
